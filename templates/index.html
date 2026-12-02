@@ -889,12 +889,24 @@
                             </div>
                         </div>
 
-                        <!-- Month Selector for Tax Upload -->
-                        <div class="flex items-center gap-2">
-                            <label for="taxUploadMonthSelectFiles" class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                                <i class="fa-regular fa-calendar text-amber-600"></i> Select Month:
-                            </label>
-                            <select id="taxUploadMonthSelectFiles" onchange="syncTaxMonthSelection(this.value)" class="bg-white border border-slate-300 text-slate-900 font-bold text-xs px-3 py-1.5 rounded-lg focus:outline-none focus:border-amber-500 shadow-2xs">
+                        <!-- Report Type (SALE / RETURN) + Month Selector for Tax Upload -->
+                        <div class="flex flex-wrap items-center gap-3">
+                            <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200/80">
+                                <button type="button" onclick="switchTaxUploadReportType('SALE')" id="taxUploadTypeBtn-SALE" class="px-3 py-1.5 rounded-md text-xs font-bold bg-emerald-600 text-white shadow-2xs transition flex items-center gap-1.5">
+                                    <i class="fa-solid fa-arrow-trend-up text-[11px]"></i>
+                                    <span>SALE</span>
+                                </button>
+                                <button type="button" onclick="switchTaxUploadReportType('RETURN')" id="taxUploadTypeBtn-RETURN" class="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition flex items-center gap-1.5">
+                                    <i class="fa-solid fa-rotate-left text-[11px] text-rose-600"></i>
+                                    <span>RETURN</span>
+                                </button>
+                            </div>
+
+                            <div class="flex items-center gap-2">
+                                <label for="taxUploadMonthSelectFiles" class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                                    <i class="fa-regular fa-calendar text-amber-600"></i> Select Month:
+                                </label>
+                                <select id="taxUploadMonthSelectFiles" onchange="syncTaxMonthSelection(this.value)" class="bg-white border border-slate-300 text-slate-900 font-bold text-xs px-3 py-1.5 rounded-lg focus:outline-none focus:border-amber-500 shadow-2xs">
                                 <option value="jan">January</option>
                                 <option value="feb">February</option>
                                 <option value="mar">March</option>
@@ -908,6 +920,7 @@
                                 <option value="nov">November</option>
                                 <option value="dec">December</option>
                             </select>
+                            </div>
                         </div>
                     </div>
 
@@ -1052,6 +1065,24 @@
                             <i class="fa-solid fa-rotate text-xs"></i>
                         </button>
                     </div>
+                </div>
+
+                <!-- Report Type Switcher (SALE vs RETURN) -->
+                <div class="flex flex-wrap items-center justify-between gap-3 bg-white p-2 rounded-xl border border-slate-200/90 shadow-2xs">
+                    <div class="flex items-center gap-2">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2">Section:</span>
+                        <button type="button" onclick="switchTaxReportType('SALE')" id="taxReportTypeBtn-SALE" class="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white shadow-2xs transition flex items-center gap-2">
+                            <i class="fa-solid fa-arrow-trend-up text-xs"></i>
+                            <span>SALE Tax Reports</span>
+                            <span id="taxReportTypeCount-SALE" class="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-700 text-emerald-100">0</span>
+                        </button>
+                        <button type="button" onclick="switchTaxReportType('RETURN')" id="taxReportTypeBtn-RETURN" class="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition flex items-center gap-2">
+                            <i class="fa-solid fa-rotate-left text-xs text-rose-600"></i>
+                            <span>RETURN Tax Reports</span>
+                            <span id="taxReportTypeCount-RETURN" class="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-100 text-slate-600">0</span>
+                        </button>
+                    </div>
+                    <span id="taxActiveReportTypeHint" class="text-[11px] text-slate-500 px-2 hidden sm:inline">Viewing <strong class="text-emerald-700">SALE</strong> reports (AJIO, Myntra, Flipkart)</span>
                 </div>
 
                 <!-- Platform Switcher Tabs (AJIO, Myntra, Flipkart) -->

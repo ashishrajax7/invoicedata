@@ -7,6 +7,7 @@ Rolling 3-Month Lifecycle, and Google Drive Synchronization.
 
 import os
 import re
+import time
 import shutil
 import stat
 import subprocess
@@ -35,6 +36,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TAX_STORAGE_DIR = os.path.join(BASE_DIR, 'tax_reports')
 CONFIG_FILE = os.path.join(BASE_DIR, 'tax_config.json')
 
+VALID_REPORT_TYPES = ['SALE', 'RETURN']
 VALID_PLATFORMS = ['AJIO', 'MYNTRA', 'FLIPKART']
 PLATFORM_SUFFIX = {
     'AJIO': 'A',
@@ -105,62 +107,103 @@ def save_sync_manifest(manifest):
     except Exception as e:
         print(f"Error saving sync manifest: {e}")
 
-def get_file_sync_key(platform, month, filename, is_old=False):
+def normalize_report_type(report_type):
+    if not report_type:
+        return 'SALE'
+    rt = str(report_type).strip().upper()
+    if 'RET' in rt or 'CREDIT' in rt or rt == 'CN':
+        return 'RETURN'
+    return 'SALE'
+
+
+def get_tax_month_dir(platform, month, report_type='SALE'):
+    return os.path.join(
+        TAX_STORAGE_DIR,
+        normalize_report_type(report_type),
+        normalize_platform(platform),
+        normalize_month(month)
+    )
+
+
+def get_file_sync_key(platform, month, filename, is_old=False, report_type='SALE'):
+    rt = normalize_report_type(report_type)
     p = normalize_platform(platform)
     m = normalize_month(month)
     if is_old:
-        return f"{p}/{m}/old/{filename}"
-    return f"{p}/{m}/{filename}"
+        return f"{rt}/{p}/{m}/old/{filename}"
+    return f"{rt}/{p}/{m}/{filename}"
 
-def mark_file_synced(platform, month, filename, drive_file_id=None, is_old=False, party_code=None):
+
+def _parse_sync_key(sync_key):
+    parts = str(sync_key or '').split('/')
+    if len(parts) >= 4 and parts[0].upper() in VALID_REPORT_TYPES:
+        rt = normalize_report_type(parts[0])
+        p = normalize_platform(parts[1])
+        m = normalize_month(parts[2])
+        is_old = (len(parts) >= 5 and parts[3] == 'old')
+        fn = parts[4] if is_old else parts[3]
+        return rt, p, m, is_old, fn
+    if len(parts) >= 3:
+        p = normalize_platform(parts[0])
+        m = normalize_month(parts[1])
+        is_old = (len(parts) >= 4 and parts[2] == 'old')
+        fn = parts[3] if is_old else parts[2]
+        return 'SALE', p, m, is_old, fn
+    return None
+
+
+def mark_file_synced(platform, month, filename, drive_file_id=None, is_old=False, party_code=None, report_type='SALE'):
     manifest = load_sync_manifest()
-    key = get_file_sync_key(platform, month, filename, is_old=is_old)
+    key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=report_type)
     existing = manifest.get(key, {})
     manifest[key] = {
         'synced': True,
+        'pending_upload': False,
         'synced_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'drive_file_id': drive_file_id or existing.get('drive_file_id', ''),
         'party_code': party_code or existing.get('party_code', '')
     }
     save_sync_manifest(manifest)
 
-def mark_file_unsynced(platform, month, filename, is_old=False, party_code=None):
+def mark_file_unsynced(platform, month, filename, is_old=False, party_code=None, pending_upload=True, report_type='SALE'):
     manifest = load_sync_manifest()
-    key = get_file_sync_key(platform, month, filename, is_old=is_old)
+    key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=report_type)
     existing = manifest.get(key, {})
     manifest[key] = {
         'synced': False,
+        'pending_upload': pending_upload,
         'synced_at': None,
         'drive_file_id': '',
         'party_code': party_code or existing.get('party_code', '')
     }
     save_sync_manifest(manifest)
 
-def is_file_synced(platform, month, filename, is_old=False, manifest=None):
+def is_file_synced(platform, month, filename, is_old=False, manifest=None, report_type='SALE'):
     if manifest is None:
         manifest = load_sync_manifest()
-    key = get_file_sync_key(platform, month, filename, is_old=is_old)
+    key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=report_type)
     rec = manifest.get(key)
     return bool(rec and rec.get('synced'))
 
-def remove_from_sync_manifest(platform, month, filename=None, is_old=False):
+def remove_from_sync_manifest(platform, month, filename=None, is_old=False, report_type='SALE'):
     manifest = load_sync_manifest()
+    rt = normalize_report_type(report_type)
     p = normalize_platform(platform)
     m = normalize_month(month)
     if filename:
-        key = get_file_sync_key(p, m, filename, is_old=is_old)
+        key = get_file_sync_key(p, m, filename, is_old=is_old, report_type=rt)
         manifest.pop(key, None)
     else:
-        prefix = f"{p}/{m}/"
+        prefix = f"{rt}/{p}/{m}/"
         keys_to_del = [k for k in list(manifest.keys()) if k.startswith(prefix)]
         for k in keys_to_del:
             manifest.pop(k, None)
     save_sync_manifest(manifest)
 
-def rename_in_sync_manifest(platform, month, old_filename, new_filename):
+def rename_in_sync_manifest(platform, month, old_filename, new_filename, report_type='SALE'):
     manifest = load_sync_manifest()
-    old_key = get_file_sync_key(platform, month, old_filename)
-    new_key = get_file_sync_key(platform, month, new_filename)
+    old_key = get_file_sync_key(platform, month, old_filename, report_type=report_type)
+    new_key = get_file_sync_key(platform, month, new_filename, report_type=report_type)
     if old_key in manifest:
         manifest[new_key] = manifest.pop(old_key)
         save_sync_manifest(manifest)
@@ -187,7 +230,7 @@ def safe_rmtree(path):
 # Google Apps Script Web App Integration (Zero Quota Limits)
 # -------------------------------------------------------------------------
 
-def upload_to_gas(gas_url, local_path, filename, platform, month, party_code, root_folder_id):
+def upload_to_gas(gas_url, local_path, filename, platform, month, party_code, root_folder_id, report_type='SALE'):
     if not gas_url:
         return {'success': False, 'error': 'No GAS URL configured'}
     try:
@@ -197,6 +240,7 @@ def upload_to_gas(gas_url, local_path, filename, platform, month, party_code, ro
         mimetype = 'text/csv' if filename.lower().endswith('.csv') else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         payload = {
             'action': 'upload',
+            'report_type': normalize_report_type(report_type),
             'platform': platform,
             'month': month,
             'filename': filename,
@@ -211,12 +255,13 @@ def upload_to_gas(gas_url, local_path, filename, platform, month, party_code, ro
         print(f"Error calling GAS upload ({filename}): {e}")
         return {'success': False, 'error': str(e)}
 
-def rename_in_gas(gas_url, platform, month, old_filename, new_filename, root_folder_id):
+def rename_in_gas(gas_url, platform, month, old_filename, new_filename, root_folder_id, report_type='SALE'):
     if not gas_url:
         return {'success': False, 'error': 'No GAS URL configured'}
     try:
         payload = {
             'action': 'rename',
+            'report_type': normalize_report_type(report_type),
             'platform': platform,
             'month': month,
             'old_filename': old_filename,
@@ -228,12 +273,13 @@ def rename_in_gas(gas_url, platform, month, old_filename, new_filename, root_fol
     except Exception as e:
         return {'success': False, 'error': str(e)}
 
-def delete_in_gas(gas_url, platform, month, filename, is_old, root_folder_id):
+def delete_in_gas(gas_url, platform, month, filename, is_old, root_folder_id, report_type='SALE'):
     if not gas_url:
         return {'success': False, 'error': 'No GAS URL configured'}
     try:
         payload = {
             'action': 'delete',
+            'report_type': normalize_report_type(report_type),
             'platform': platform,
             'month': month,
             'filename': filename,
@@ -245,12 +291,13 @@ def delete_in_gas(gas_url, platform, month, filename, is_old, root_folder_id):
     except Exception as e:
         return {'success': False, 'error': str(e)}
 
-def delete_all_in_gas(gas_url, platform, month, include_old, root_folder_id):
+def delete_all_in_gas(gas_url, platform, month, include_old, root_folder_id, report_type='SALE'):
     if not gas_url:
         return {'success': False, 'error': 'No GAS URL configured'}
     try:
         payload = {
             'action': 'delete_all',
+            'report_type': normalize_report_type(report_type),
             'platform': platform,
             'month': month,
             'include_old': include_old,
@@ -267,8 +314,9 @@ _bg_sync_lock = threading.Lock()
 
 def init_tax_storage():
     os.makedirs(TAX_STORAGE_DIR, exist_ok=True)
-    for p in VALID_PLATFORMS:
-        os.makedirs(os.path.join(TAX_STORAGE_DIR, p), exist_ok=True)
+    for rt in VALID_REPORT_TYPES:
+        for p in VALID_PLATFORMS:
+            os.makedirs(os.path.join(TAX_STORAGE_DIR, rt, p), exist_ok=True)
     try:
         if os.path.exists(TAX_SYNC_STATE_PATH):
             with open(TAX_SYNC_STATE_PATH, 'r', encoding='utf-8') as f:
@@ -767,12 +815,22 @@ def _is_header_row(row):
 
 def _find_header_and_columns(rows):
     """
-    Locates the header row within the first 15 rows and resolves the
-    invoice-number column (default 7 / G) and company-name column (default 1 / A).
-    Returns (data_start_idx, g_col_idx, a_col_idx).
+    Locates the header row within the first 15 rows and resolves:
+    - invoice-number column (default 7 / G)
+    - company-name column (default 1 / A)
+    - credit-note column (optional, e.g. 'Credit Note ID')
+    - invoice-status column (optional, e.g. 'Invoice Status')
+    - return-date column (optional, e.g. 'Return Date')
+    Returns dict with data_start_idx and 1-indexed column indices.
     """
-    g_col_idx = 7
-    a_col_idx = 1
+    cols = {
+        'data_start_idx': 0,
+        'g_col_idx': 7,
+        'a_col_idx': 1,
+        'cn_col_idx': None,
+        'inv_status_col_idx': None,
+        'ret_date_col_idx': None,
+    }
 
     header_idx = None
     for idx, row in enumerate(rows[:15]):
@@ -781,32 +839,47 @@ def _find_header_and_columns(rows):
             break
 
     if header_idx is None:
-        return 0, g_col_idx, a_col_idx
+        return cols
 
+    cols['data_start_idx'] = header_idx + 1
     header_cells = [str(c).strip() if c is not None else '' for c in rows[header_idx]]
     g_prio = 0
     a_prio = 0
+    cn_prio = 0
     for idx, col_val in enumerate(header_cells):
         col_str = col_val.upper()
         if not col_str:
             continue
 
         if 'EE INVOICE' in col_str and g_prio < 3:
-            g_col_idx = idx + 1
+            cols['g_col_idx'] = idx + 1
             g_prio = 3
         elif ('INVOICE NO' in col_str or 'INVOICE NUMBER' in col_str or 'INV NO' in col_str) and g_prio < 2:
             if not any(excl in col_str for excl in ('STATUS', 'DATE', 'AMOUNT', 'ERP')):
-                g_col_idx = idx + 1
+                cols['g_col_idx'] = idx + 1
                 g_prio = 2
 
         if ('COMPANY NAME' in col_str or 'PARTY CODE' in col_str or 'VENDOR CODE' in col_str) and a_prio < 3:
-            a_col_idx = idx + 1
+            cols['a_col_idx'] = idx + 1
             a_prio = 3
         elif ('COMPANY' in col_str or 'PARTY NAME' in col_str or col_str == 'PARTY' or 'SELLER NAME' in col_str or 'VENDOR NAME' in col_str) and a_prio < 2:
-            a_col_idx = idx + 1
+            cols['a_col_idx'] = idx + 1
             a_prio = 2
 
-    return header_idx + 1, g_col_idx, a_col_idx
+        if ('CREDIT NOTE ID' in col_str or 'CREDITNOTE ID' in col_str) and cn_prio < 3:
+            cols['cn_col_idx'] = idx + 1
+            cn_prio = 3
+        elif ('CREDIT NOTE' in col_str or 'CREDITNOTE' in col_str or col_str == 'CN NO') and cn_prio < 2:
+            if not any(excl in col_str for excl in ('DATE', 'ACK', 'AMOUNT')):
+                cols['cn_col_idx'] = idx + 1
+                cn_prio = 2
+
+        if col_str == 'INVOICE STATUS' and cols['inv_status_col_idx'] is None:
+            cols['inv_status_col_idx'] = idx + 1
+        elif col_str == 'RETURN DATE' and cols['ret_date_col_idx'] is None:
+            cols['ret_date_col_idx'] = idx + 1
+
+    return cols
 
 
 def _extract_code_from_company(val_a):
@@ -821,78 +894,116 @@ def _extract_code_from_company(val_a):
     return None
 
 
-def extract_party_code(excel_path, platform):
+def _get_cell(row, col_idx):
+    if not col_idx or len(row) < col_idx:
+        return ''
+    val = row[col_idx - 1]
+    return str(val).strip() if val is not None else ''
+
+
+def inspect_tax_report(excel_path, platform, fallback_report_type='SALE'):
     """
-    Inspects early data rows of the tax report file:
-    1. Checks Column G ('EE Invoice No'):
-       - Standard pattern: (MY|AJ|FK)<digits>S<PartyCode>-...
-    2. Fallback: Checks Column A ('Company Name'):
-       - Non-standard series (e.g. CGJ12627-295, MY27SY02-12, AJ27SJ22-10, 171.deklook):
-         Extracts leading digits/alphanumerics before '-', '_', or '.'.
+    Reads the tax report file once and returns (party_code, detected_report_type).
+    - Checks Credit Note ID (e.g. AJ27SCN292-123 -> 292) and EE Invoice No (AJ27S292-1 -> 292),
+      preferring numeric codes before falling back to alphanumeric / Company Name prefix.
+    - Auto-detects RETURN vs SALE from Invoice Status, Credit Note ID, and Return Date.
     """
     platform = normalize_platform(platform)
-    party_code = None
+    fallback_rt = normalize_report_type(fallback_report_type)
 
     rows = _read_tax_report_rows(excel_path, max_rows=200)
     if not rows:
-        return 'NO DATA'
+        return 'NO DATA', fallback_rt
 
-    data_start_idx, g_col_idx, a_col_idx = _find_header_and_columns(rows)
-    data_rows = rows[data_start_idx:]
+    cols = _find_header_and_columns(rows)
+    data_rows = rows[cols['data_start_idx']:]
 
     if not any(_row_has_data(r) for r in data_rows):
-        return 'NO DATA'
+        return 'NO DATA', fallback_rt
 
+    cn_pattern = re.compile(r'(?:MY|AJ|FK)\d*(?:SCN|CN)([A-Za-z0-9]+)-', re.IGNORECASE)
     inv_pattern = re.compile(r'(?:MY|AJ|FK)\d*S([A-Za-z0-9]+)-', re.IGNORECASE)
+
+    detected_rt = None
+    numeric_code = None
+    alpha_fallback = None
 
     for row in data_rows:
         if not _row_has_data(row):
             continue
 
-        # Read Column G and Column A cell values
-        val_g = str(row[g_col_idx - 1]).strip() if (len(row) >= g_col_idx and row[g_col_idx - 1] is not None) else ''
-        val_a = str(row[a_col_idx - 1]).strip() if (len(row) >= a_col_idx and row[a_col_idx - 1] is not None) else ''
+        val_g = _get_cell(row, cols['g_col_idx'])
+        val_a = _get_cell(row, cols['a_col_idx'])
+        val_cn = _get_cell(row, cols['cn_col_idx'])
+        val_inv_st = _get_cell(row, cols['inv_status_col_idx']).upper()
+        val_ret_dt = _get_cell(row, cols['ret_date_col_idx'])
 
-        # Step 1: Check Column G for standard pattern:
-        # Examples: MY27S139-6271, AJ27S150-94, FK27S509-575
-        m_std = inv_pattern.search(val_g)
-        if m_std:
-            code_candidate = m_std.group(1).strip()
-            if code_candidate.isdigit():
-                party_code = code_candidate
+        # Auto-detect RETURN vs SALE
+        if detected_rt is None:
+            if val_inv_st in ('RETURN', 'RETURNED', 'CREDIT NOTE') or val_cn or val_ret_dt:
+                detected_rt = 'RETURN'
+            elif val_inv_st.startswith('SOLD'):
+                detected_rt = 'SALE'
+
+        # Priority 1: Credit Note ID (e.g. AJ27SCN292-123 -> 292)
+        if val_cn:
+            m_cn = cn_pattern.search(val_cn)
+            if m_cn:
+                cand = m_cn.group(1).strip()
+                if cand.isdigit():
+                    numeric_code = cand
+                    break
+                if not alpha_fallback:
+                    alpha_fallback = _extract_code_from_company(val_a) or cand
+
+        # Priority 2: EE Invoice No (prefer numeric e.g. AJ27S292-1 -> 292)
+        if val_g:
+            m_std = inv_pattern.search(val_g)
+            if m_std:
+                cand = m_std.group(1).strip()
+                if cand.isdigit():
+                    numeric_code = cand
+                    break
+                if not alpha_fallback:
+                    alpha_fallback = _extract_code_from_company(val_a) or cand
+
+            m_generic = re.search(r'S(\d+)-', val_g, re.IGNORECASE)
+            if m_generic:
+                numeric_code = m_generic.group(1).strip()
                 break
+
+        # Priority 3: Company Name fallback (saved if no numeric code found in scanned rows)
+        if not alpha_fallback and val_a:
             comp_code = _extract_code_from_company(val_a)
-            party_code = comp_code if comp_code else code_candidate
-            break
+            if comp_code:
+                alpha_fallback = comp_code
 
-        # Step 2: Check Column A (Company Name)
-        # Examples: '198-Gufrina (Admin)', '171.deklook (Admin)', 'MY2-J Mogal (Admin)', 'AJ22-KOMZ (Admin)'
-        comp_code = _extract_code_from_company(val_a)
-        if comp_code:
-            party_code = comp_code
-            break
-
-        # Step 3: Generic invoice pattern in Column G (e.g. S150-94)
-        m_generic = re.search(r'S(\d+)-', val_g, re.IGNORECASE)
-        if m_generic:
-            party_code = m_generic.group(1).strip()
-            break
-
-        # Step 4: Scan all cells in the row for invoice pattern if columns differed
-        for cell in row:
-            if cell is None:
-                continue
-            m_any = inv_pattern.search(str(cell).strip())
-            if m_any:
-                code_candidate = m_any.group(1).strip()
-                if code_candidate.isdigit():
-                    party_code = code_candidate
-                else:
-                    comp_code = _extract_code_from_company(val_a)
-                    party_code = comp_code if comp_code else code_candidate
+        # Priority 4: Scan all cells in the row for CN / Invoice patterns
+        if not numeric_code:
+            for cell in row:
+                if cell is None:
+                    continue
+                c_str = str(cell).strip()
+                m_any_cn = cn_pattern.search(c_str)
+                if m_any_cn:
+                    cand = m_any_cn.group(1).strip()
+                    if cand.isdigit():
+                        numeric_code = cand
+                        break
+                    if not alpha_fallback:
+                        alpha_fallback = _extract_code_from_company(val_a) or cand
+                m_any = inv_pattern.search(c_str)
+                if m_any:
+                    cand = m_any.group(1).strip()
+                    if cand.isdigit():
+                        numeric_code = cand
+                        break
+                    if not alpha_fallback:
+                        alpha_fallback = _extract_code_from_company(val_a) or cand
+            if numeric_code:
                 break
-        if party_code:
-            break
+
+    party_code = numeric_code or alpha_fallback
 
     # Fallback to filename ONLY if a valid short party code prefix is present (e.g. 198-TaxReport...)
     if not party_code or party_code == 'UNKNOWN':
@@ -907,7 +1018,13 @@ def extract_party_code(excel_path, platform):
     if str(party_code).isdigit() and len(str(party_code)) > 7:
         party_code = 'NO DATA'
 
-    return str(party_code).strip()
+    return str(party_code).strip(), (detected_rt or fallback_rt)
+
+
+def extract_party_code(excel_path, platform):
+    """Returns extracted party code for a tax report file."""
+    party_code, _ = inspect_tax_report(excel_path, platform)
+    return party_code
 
 
 def build_renamed_filename(original_filename, party_code, platform):
@@ -938,40 +1055,33 @@ def build_renamed_filename(original_filename, party_code, platform):
 # Lifecycle: 3-Month Rolling Policy & Overwrite / Old Archive
 # -------------------------------------------------------------------------
 
-def enforce_rolling_3_months(platform):
+def enforce_rolling_3_months(platform, report_type='SALE'):
     """
-    Ensures maximum 3 active month folders exist for a platform.
+    Ensures maximum 3 active month folders exist for a report_type + platform.
     If 4th month arrives, automatically deletes the oldest month folder
     both locally and in Google Drive.
     """
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
-    plat_dir = os.path.join(TAX_STORAGE_DIR, platform)
+    plat_dir = os.path.join(TAX_STORAGE_DIR, rt, platform)
     if not os.path.exists(plat_dir):
         return
 
     # List all subfolders that are months
     month_dirs = [d for d in os.listdir(plat_dir) if os.path.isdir(os.path.join(plat_dir, d))]
-    
+
     if len(month_dirs) <= 3:
         return
-
-    # Sort month folders by last modified time or month order
-    def month_sort_key(m_name):
-        m_clean = m_name.lower()[:3]
-        if m_clean in MONTH_ORDER:
-            return MONTH_ORDER.index(m_clean)
-        try:
-            return int(os.path.getmtime(os.path.join(plat_dir, m_name)))
-        except Exception:
-            return 999
 
     # Sort so oldest is first
     month_dirs.sort(key=lambda m: os.path.getmtime(os.path.join(plat_dir, m)))
 
-    # Drive parent folder for platform
+    # Drive parent folder for report_type -> platform
     drive_plat_fid = None
     if gdrive.is_connected and gdrive.root_folder_id:
-        drive_plat_fid = gdrive.get_or_create_folder(platform)
+        drive_rt_fid = gdrive.get_or_create_folder(rt.title())
+        if drive_rt_fid:
+            drive_plat_fid = gdrive.get_or_create_folder(platform, drive_rt_fid)
 
     # Delete oldest until 3 remain
     while len(month_dirs) > 3:
@@ -979,7 +1089,7 @@ def enforce_rolling_3_months(platform):
         oldest_path = os.path.join(plat_dir, oldest_month)
         try:
             shutil.rmtree(oldest_path, ignore_errors=True)
-            print(f"Rolling cleanup: Deleted oldest local month folder '{oldest_month}' for {platform}")
+            print(f"Rolling cleanup: Deleted oldest local month folder '{oldest_month}' for {rt}/{platform}")
         except Exception as e:
             print(f"Error removing local folder {oldest_path}: {e}")
 
@@ -987,37 +1097,25 @@ def enforce_rolling_3_months(platform):
         if drive_plat_fid:
             try:
                 gdrive.delete_folder(oldest_month, drive_plat_fid)
-                print(f"Rolling cleanup: Deleted Drive month folder '{oldest_month}' for {platform}")
+                print(f"Rolling cleanup: Deleted Drive month folder '{oldest_month}' for {rt}/{platform}")
             except Exception as e:
                 print(f"Error deleting Drive folder {oldest_month}: {e}")
 
 
-def handle_file_save_and_archive(platform, month, target_filename, temp_src_path, party_code):
+def handle_file_save_and_archive(platform, month, target_filename, temp_src_path, party_code, report_type='SALE'):
     """
-    Saves file into tax_reports/<platform>/<month>/
+    Saves file into tax_reports/<SALE|RETURN>/<platform>/<month>/
     If a file for the same party already exists:
-    - Moves older file to tax_reports/<platform>/<month>/old/
-    - Uploads/syncs to Google Drive as well
+    - Moves older file to tax_reports/<SALE|RETURN>/<platform>/<month>/old/
     """
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
     suffix = PLATFORM_SUFFIX.get(platform, 'A')
 
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
     old_dir = os.path.join(month_dir, 'old')
     os.makedirs(month_dir, exist_ok=True)
-
-    # Drive folder references
-    drive_plat_fid = None
-    drive_month_fid = None
-    drive_old_fid = None
-
-    if gdrive.is_connected and gdrive.root_folder_id:
-        drive_plat_fid = gdrive.get_or_create_folder(platform)
-        if drive_plat_fid:
-            drive_month_fid = gdrive.get_or_create_folder(month, drive_plat_fid)
-            if drive_month_fid:
-                drive_old_fid = gdrive.get_or_create_folder('old', drive_month_fid)
 
     # Check for existing file with same party code in this month
     existing_files = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f))]
@@ -1040,27 +1138,29 @@ def handle_file_save_and_archive(platform, month, target_filename, temp_src_path
             try:
                 shutil.move(src_existing, dst_archived)
                 archived_file = ef
-                print(f"Archived existing file for party {party_code}: {ef} -> old/")
+                print(f"Archived existing file for party {party_code} ({rt}): {ef} -> old/")
             except Exception as e:
                 print(f"Error moving file to old/: {e}")
 
-            # Mark archived file as unsynced in old/
-            mark_file_unsynced(platform, month, ef, is_old=True, party_code=party_code)
+            # Remove active manifest key and mark archived file in old/
+            remove_from_sync_manifest(platform, month, ef, is_old=False, report_type=rt)
+            mark_file_unsynced(platform, month, os.path.basename(dst_archived), is_old=True, party_code=party_code, report_type=rt)
 
     # Now save the newly uploaded file into month_dir
     dest_path = os.path.join(month_dir, target_filename)
     shutil.copy2(temp_src_path, dest_path)
 
     # Mark newly uploaded file as pending sync (RED status) with its accurate party_code
-    mark_file_unsynced(platform, month, target_filename, is_old=False, party_code=party_code)
+    mark_file_unsynced(platform, month, target_filename, is_old=False, party_code=party_code, report_type=rt)
 
-    # Enforce 3-month rolling policy
-    enforce_rolling_3_months(platform)
+    # Enforce 3-month rolling policy for this report_type + platform
+    enforce_rolling_3_months(platform, report_type=rt)
 
     return {
         'filename': target_filename,
         'path': dest_path,
         'party_code': party_code,
+        'report_type': rt,
         'platform': platform,
         'month': month,
         'archived_old': archived_file,
@@ -1073,11 +1173,12 @@ def handle_file_save_and_archive(platform, month, target_filename, temp_src_path
 # Public API Methods
 # -------------------------------------------------------------------------
 
-def process_tax_upload(platform, month, file_storage_list):
+def process_tax_upload(platform, month, file_storage_list, report_type='SALE'):
     """
     Main entrypoint when files are uploaded via API.
-    Handles extraction, renaming, archiving, and Drive sync.
+    Handles extraction, SALE/RETURN auto-detection, renaming, archiving, and Drive sync.
     """
+    selected_rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
     results = []
@@ -1098,19 +1199,22 @@ def process_tax_upload(platform, month, file_storage_list):
         temp_path = os.path.join(temp_upload_dir, f"temp_{datetime.now().strftime('%H%M%S%f')}_{raw_name}")
         try:
             fs.save(temp_path)
-            
-            # 1. Extract Party Code
-            party_code = extract_party_code(temp_path, platform)
-            
+
+            # 1. Inspect Party Code + Detect SALE vs RETURN
+            party_code, detected_rt = inspect_tax_report(temp_path, platform, fallback_report_type=selected_rt)
+            final_rt = detected_rt or selected_rt
+
             # 2. Build Renamed Filename
             renamed_filename = build_renamed_filename(raw_name, party_code, platform)
-            
-            # 3. Save into Month Folder & Archive duplicate if present
-            save_res = handle_file_save_and_archive(platform, month, renamed_filename, temp_path, party_code)
+
+            # 3. Save into SALE/RETURN Month Folder & Archive duplicate if present
+            save_res = handle_file_save_and_archive(platform, month, renamed_filename, temp_path, party_code, report_type=final_rt)
             results.append({
                 'original_filename': raw_name,
                 'renamed_filename': renamed_filename,
                 'party_code': party_code,
+                'report_type': final_rt,
+                'auto_routed': (final_rt != selected_rt),
                 'platform': platform,
                 'month': month,
                 'archived_old': save_res.get('archived_old'),
@@ -1127,6 +1231,7 @@ def process_tax_upload(platform, month, file_storage_list):
 
     return {
         'success': len(results) > 0,
+        'report_type': results[0]['report_type'] if results else selected_rt,
         'platform': platform,
         'month': month,
         'processed_count': len(results),
@@ -1138,12 +1243,39 @@ def process_tax_upload(platform, month, file_storage_list):
     }
 
 
-def get_all_tax_data():
+_last_tax_drive_sync_ts = 0.0
+
+
+def _infer_party_code_from_filename(filename):
+    base, _ = os.path.splitext(str(filename or ''))
+    m_tr = re.match(r'^TaxReportData[0-9a-f]{13}(.+)[AMF]$', base)
+    if m_tr:
+        code = m_tr.group(1).strip()
+        return 'NO DATA' if code.upper() in ('NODATA', 'NO_DATA') else code
+    m_end = re.search(r'(\d{1,6}|NODATA|NO_DATA)[AMF]$', base, re.IGNORECASE)
+    if m_end:
+        code = m_end.group(1).strip()
+        return 'NO DATA' if code.upper() in ('NODATA', 'NO_DATA') else code
+    return ''
+
+
+def get_all_tax_data(sync_drive=True, force_drive_sync=False):
     """
     Returns full metadata tree across all platforms, months, and files.
+    When Google Drive (GAS) is configured, keeps local/manifest state in two-way sync
+    with Google Drive so deleted Drive files/folders disappear from the system immediately.
     """
+    global _last_tax_drive_sync_ts
     cfg = load_tax_config()
     gas_url = (cfg.get('gas_url') or '').strip()
+
+    if sync_drive and gas_url:
+        bg_running = bool(_bg_sync_thread and _bg_sync_thread.is_alive())
+        now_ts = time.time()
+        if not bg_running and (force_drive_sync or (now_ts - _last_tax_drive_sync_ts >= 10.0)):
+            sync_with_google_drive()
+            _last_tax_drive_sync_ts = time.time()
+
     status = gdrive.get_status()
     if gas_url:
         status['gas_configured'] = True
@@ -1152,6 +1284,7 @@ def get_all_tax_data():
         status['message'] = 'Google Apps Script Drive Sync Active'
 
     out = {
+        'report_types': {},
         'platforms': {},
         'gdrive_status': status,
         'available_months': MONTH_ORDER
@@ -1160,15 +1293,14 @@ def get_all_tax_data():
     manifest = load_sync_manifest()
     manifest_changed = False
 
-    for p in VALID_PLATFORMS:
-        p_dir = os.path.join(TAX_STORAGE_DIR, p)
+    def _collect_platform_data(rt, p):
+        p_dir = os.path.join(TAX_STORAGE_DIR, rt, p)
         months_data = {}
-        
+
         if os.path.exists(p_dir):
             month_folders = [d for d in os.listdir(p_dir) if os.path.isdir(os.path.join(p_dir, d))]
-            # Sort months chronologically
             month_folders.sort(key=lambda m: os.path.getmtime(os.path.join(p_dir, m)), reverse=True)
-            
+
             for m in month_folders:
                 m_path = os.path.join(p_dir, m)
                 active_files = []
@@ -1179,12 +1311,11 @@ def get_all_tax_data():
                     if os.path.isfile(fpath) and not entry.startswith('.'):
                         sz = os.path.getsize(fpath)
                         mtime = os.path.getmtime(fpath)
-                        
-                        sync_key = get_file_sync_key(p, m, entry, is_old=False)
+
+                        sync_key = get_file_sync_key(p, m, entry, is_old=False, report_type=rt)
                         s_info = manifest.get(sync_key, {})
                         is_sync = bool(s_info.get('synced', False))
-                        
-                        # Accurately retrieve party code from manifest, or extract from file
+
                         pcode = s_info.get('party_code')
                         if not pcode or pcode in ['UNKNOWN', 'NO DATA', 'NODATA'] or (isinstance(pcode, str) and len(pcode) > 7 and pcode.isdigit()):
                             try:
@@ -1195,23 +1326,23 @@ def get_all_tax_data():
                                     manifest_changed = True
                             except Exception:
                                 pcode = 'NO DATA'
-                        
+
                         if not pcode or (isinstance(pcode, str) and len(pcode) > 7 and pcode.isdigit()):
                             pcode = 'NO DATA'
-                        
+
                         active_files.append({
                             'filename': entry,
                             'party_code': pcode,
+                            'report_type': rt,
                             'size': sz,
                             'size_str': f"{sz / 1024:.1f} KB" if sz < 1048576 else f"{sz / 1048576:.2f} MB",
                             'updated_at': datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M'),
-                            'download_url': f"/api/tax/download/{p}/{m}/{entry}",
+                            'download_url': f"/api/tax/download/{rt}/{p}/{m}/{entry}",
                             'is_synced': is_sync,
                             'synced_at': s_info.get('synced_at'),
                             'drive_file_id': s_info.get('drive_file_id')
                         })
 
-                # Check old/ folder
                 old_dir = os.path.join(m_path, 'old')
                 if os.path.exists(old_dir):
                     for entry in os.listdir(old_dir):
@@ -1219,7 +1350,7 @@ def get_all_tax_data():
                         if os.path.isfile(fpath) and not entry.startswith('.'):
                             sz = os.path.getsize(fpath)
                             mtime = os.path.getmtime(fpath)
-                            sync_key = get_file_sync_key(p, m, entry, is_old=True)
+                            sync_key = get_file_sync_key(p, m, entry, is_old=True, report_type=rt)
                             s_info = manifest.get(sync_key, {})
                             is_sync = bool(s_info.get('synced', False))
                             pcode = s_info.get('party_code')
@@ -1239,10 +1370,11 @@ def get_all_tax_data():
                             old_files.append({
                                 'filename': entry,
                                 'party_code': pcode,
+                                'report_type': rt,
                                 'size': sz,
                                 'size_str': f"{sz / 1024:.1f} KB",
                                 'archived_at': datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M'),
-                                'download_url': f"/api/tax/download/{p}/{m}/old/{entry}",
+                                'download_url': f"/api/tax/download/{rt}/{p}/{m}/old/{entry}",
                                 'is_synced': is_sync,
                                 'synced_at': s_info.get('synced_at'),
                                 'drive_file_id': s_info.get('drive_file_id')
@@ -1251,7 +1383,6 @@ def get_all_tax_data():
                 synced_cnt = sum(1 for f in active_files if f['is_synced'])
                 unsynced_cnt = len(active_files) - synced_cnt
 
-                # If this month has 0 active files and 0 old files, auto-purge the empty folder and skip
                 if len(active_files) == 0 and len(old_files) == 0:
                     safe_rmtree(m_path)
                     continue
@@ -1266,17 +1397,14 @@ def get_all_tax_data():
                     'old_files': sorted(old_files, key=lambda x: x['filename'])
                 }
 
-        # Merge any files recorded in manifest (synced to Google Drive)
+        # Merge files recorded in manifest (synced to Google Drive)
         for sync_key, s_info in manifest.items():
-            parts = sync_key.split('/')
-            if len(parts) < 3:
+            parsed = _parse_sync_key(sync_key)
+            if not parsed:
                 continue
-            plat = normalize_platform(parts[0])
-            if plat != p:
+            k_rt, plat, m, is_old, entry = parsed
+            if k_rt != rt or plat != p:
                 continue
-            m = normalize_month(parts[1])
-            is_old = (len(parts) >= 4 and parts[2] == 'old')
-            entry = parts[3] if is_old else parts[2]
 
             if m not in months_data:
                 months_data[m] = {
@@ -1296,11 +1424,12 @@ def get_all_tax_data():
                 sz_str = s_info.get('size_str') or (f"{sz / 1024:.1f} KB" if sz > 0 else "Drive Sync")
                 record = {
                     'filename': entry,
-                    'party_code': s_info.get('party_code', ''),
+                    'party_code': s_info.get('party_code') or _infer_party_code_from_filename(entry) or 'NO DATA',
+                    'report_type': rt,
                     'size': sz,
                     'size_str': sz_str,
                     'updated_at': s_info.get('synced_at') or 'Synced in Drive',
-                    'download_url': f"/api/tax/download/{p}/{m}/{'old/' if is_old else ''}{entry}",
+                    'download_url': f"/api/tax/download/{rt}/{p}/{m}/{'old/' if is_old else ''}{entry}",
                     'is_synced': bool(s_info.get('synced', True)),
                     'synced_at': s_info.get('synced_at'),
                     'drive_file_id': s_info.get('drive_file_id')
@@ -1319,11 +1448,27 @@ def get_all_tax_data():
             m_obj['files'].sort(key=lambda x: x['filename'])
             m_obj['old_files'].sort(key=lambda x: x['filename'])
 
-        out['platforms'][p] = {
+        return {
             'platform': p,
             'months': months_data,
             'active_months_count': len(months_data)
         }
+
+    for rt in VALID_REPORT_TYPES:
+        rt_platforms = {}
+        total_files = 0
+        for p in VALID_PLATFORMS:
+            pdata = _collect_platform_data(rt, p)
+            rt_platforms[p] = pdata
+            total_files += sum(m['files_count'] for m in pdata['months'].values())
+        out['report_types'][rt] = {
+            'report_type': rt,
+            'platforms': rt_platforms,
+            'total_files': total_files
+        }
+
+    # Keep top-level 'platforms' pointing to SALE for backward compatibility
+    out['platforms'] = out['report_types']['SALE']['platforms']
 
     if manifest_changed:
         save_sync_manifest(manifest)
@@ -1331,20 +1476,21 @@ def get_all_tax_data():
     return out
 
 
-def rename_tax_file(platform, month, old_filename, new_filename):
+def rename_tax_file(platform, month, old_filename, new_filename, report_type='SALE'):
     """
     Renames a file locally and in Google Drive. Always preserves original file extension.
     """
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
-    
+
     old_base, old_ext = os.path.splitext(old_filename)
     new_base, new_ext = os.path.splitext(new_filename)
-    
+
     # Strictly preserve the original extension!
     new_filename = f"{new_base}{old_ext}"
 
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
     src = os.path.join(month_dir, old_filename)
     dst = os.path.join(month_dir, new_filename)
 
@@ -1356,7 +1502,7 @@ def rename_tax_file(platform, month, old_filename, new_filename):
 
     try:
         os.rename(src, dst)
-        rename_in_sync_manifest(platform, month, old_filename, new_filename)
+        rename_in_sync_manifest(platform, month, old_filename, new_filename, report_type=rt)
     except Exception as e:
         return {'success': False, 'error': f"Rename error: {str(e)}"}
 
@@ -1367,10 +1513,11 @@ def rename_tax_file(platform, month, old_filename, new_filename):
     root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
 
     if gas_url:
-        res = rename_in_gas(gas_url, platform, month, old_filename, new_filename, root_id)
+        res = rename_in_gas(gas_url, platform, month, old_filename, new_filename, root_id, report_type=rt)
         drive_synced = bool(res.get('success'))
     elif gdrive.is_connected and gdrive.root_folder_id:
-        plat_fid = gdrive.get_or_create_folder(platform)
+        rt_fid = gdrive.get_or_create_folder(rt.title())
+        plat_fid = gdrive.get_or_create_folder(platform, rt_fid) if rt_fid else None
         if plat_fid:
             month_fid = gdrive.get_or_create_folder(month, plat_fid)
             if month_fid:
@@ -1378,86 +1525,109 @@ def rename_tax_file(platform, month, old_filename, new_filename):
 
     return {
         'success': True,
+        'report_type': rt,
         'old_filename': old_filename,
         'new_filename': new_filename,
         'gdrive_synced': drive_synced
     }
 
 
-def delete_tax_file(platform, month, filename, is_old=False):
+def delete_tax_file(platform, month, filename, is_old=False, report_type='SALE'):
     """
-    Deletes a file locally and from Google Drive.
+    Deletes a file locally (if present), removes from manifest, and deletes from Google Drive.
     """
+    global _last_tax_drive_sync_ts
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
-    
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
-    if is_old:
-        target_dir = os.path.join(month_dir, 'old')
-    else:
-        target_dir = month_dir
 
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
+    target_dir = os.path.join(month_dir, 'old') if is_old else month_dir
     file_path = os.path.join(target_dir, filename)
-    if not os.path.exists(file_path):
+
+    manifest = load_sync_manifest()
+    sync_key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=rt)
+    existed_locally = os.path.exists(file_path)
+    existed_in_manifest = sync_key in manifest
+
+    cfg = load_tax_config()
+    gas_url = (cfg.get('gas_url') or '').strip()
+    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
+    has_drive = bool(gas_url or (gdrive.is_connected and gdrive.root_folder_id))
+
+    if not existed_locally and not existed_in_manifest and not has_drive:
         return {'success': False, 'error': f"File not found: {filename}"}
 
     try:
-        os.remove(file_path)
-        remove_from_sync_manifest(platform, month, filename, is_old=is_old)
+        if existed_locally:
+            os.remove(file_path)
+        if existed_in_manifest:
+            remove_from_sync_manifest(platform, month, filename, is_old=is_old, report_type=rt)
 
-        # If month is now completely empty, remove month directory
-        rem_active = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')] if os.path.exists(month_dir) else []
-        rem_old_dir = os.path.join(month_dir, 'old')
-        rem_old = [f for f in os.listdir(rem_old_dir) if os.path.isfile(os.path.join(rem_old_dir, f)) and not f.startswith('.')] if os.path.exists(rem_old_dir) else []
-        if len(rem_active) == 0 and len(rem_old) == 0:
-            safe_rmtree(month_dir)
+        # If month is now completely empty locally, remove month directory
+        if os.path.exists(month_dir):
+            rem_active = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')]
+            rem_old_dir = os.path.join(month_dir, 'old')
+            rem_old = [f for f in os.listdir(rem_old_dir) if os.path.isfile(os.path.join(rem_old_dir, f)) and not f.startswith('.')] if os.path.exists(rem_old_dir) else []
+            if len(rem_active) == 0 and len(rem_old) == 0:
+                safe_rmtree(month_dir)
     except Exception as e:
         return {'success': False, 'error': f"Delete error: {str(e)}"}
 
     # Delete on Google Drive (via GAS or Drive API)
     drive_deleted = False
-    cfg = load_tax_config()
-    gas_url = (cfg.get('gas_url') or '').strip()
-    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
-
     if gas_url:
-        res = delete_in_gas(gas_url, platform, month, filename, is_old, root_id)
+        res = delete_in_gas(gas_url, platform, month, filename, is_old, root_id, report_type=rt)
         drive_deleted = bool(res.get('success'))
     elif gdrive.is_connected and gdrive.root_folder_id:
-        plat_fid = gdrive.get_or_create_folder(platform)
+        rt_fid = gdrive.get_or_create_folder(rt.title())
+        plat_fid = gdrive.get_or_create_folder(platform, rt_fid) if rt_fid else None
         if plat_fid:
             month_fid = gdrive.get_or_create_folder(month, plat_fid)
             if month_fid:
                 target_fid = gdrive.get_or_create_folder('old', month_fid) if is_old else month_fid
                 drive_deleted = gdrive.delete_file(filename, target_fid)
 
+    _last_tax_drive_sync_ts = 0.0
     return {
         'success': True,
+        'report_type': rt,
         'filename': filename,
         'gdrive_deleted': drive_deleted
     }
 
 
-def delete_all_tax_files(platform, month, include_old=True):
+def delete_all_tax_files(platform, month, include_old=True, report_type='SALE'):
     """
-    Deletes all files in a platform's month folder locally and in Google Drive.
+    Deletes all files in a report_type + platform's month folder locally, from manifest, and in Google Drive.
     """
+    global _last_tax_drive_sync_ts
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
 
-    if not os.path.exists(month_dir):
-        return {'success': False, 'error': f"Directory not found for {platform}/{month}"}
+    manifest = load_sync_manifest()
+    prefix = f"{rt}/{platform}/{month}/"
+    manifest_keys = [k for k in manifest.keys() if k.startswith(prefix)]
 
-    # Gather files before deleting locally for fallback if needed
-    active_files = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')]
-    old_dir = os.path.join(month_dir, 'old')
+    cfg = load_tax_config()
+    gas_url = (cfg.get('gas_url') or '').strip()
+    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
+    has_drive = bool(gas_url or (gdrive.is_connected and gdrive.root_folder_id))
+
+    if not os.path.exists(month_dir) and not manifest_keys and not has_drive:
+        return {'success': False, 'error': f"Directory not found for {rt}/{platform}/{month}"}
+
+    active_files = []
     old_files = []
-    if include_old and os.path.exists(old_dir):
-        old_files = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')]
+    if os.path.exists(month_dir):
+        active_files = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')]
+        old_dir = os.path.join(month_dir, 'old')
+        if include_old and os.path.exists(old_dir):
+            old_files = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')]
 
     local_deleted = 0
-    # 1. Delete active local files
     for f in active_files:
         try:
             os.remove(os.path.join(month_dir, f))
@@ -1465,7 +1635,7 @@ def delete_all_tax_files(platform, month, include_old=True):
         except Exception as e:
             print(f"Error removing {f}: {e}")
 
-    # 2. Delete old local files if requested
+    old_dir = os.path.join(month_dir, 'old')
     for f in old_files:
         try:
             os.remove(os.path.join(old_dir, f))
@@ -1473,50 +1643,50 @@ def delete_all_tax_files(platform, month, include_old=True):
         except Exception as e:
             print(f"Error removing old {f}: {e}")
 
-    # Remove all tracking entries for this platform and month
-    remove_from_sync_manifest(platform, month)
-    safe_rmtree(month_dir)
+    # Remove all tracking entries for this report_type, platform, and month
+    remove_from_sync_manifest(platform, month, report_type=rt)
+    if os.path.exists(month_dir):
+        safe_rmtree(month_dir)
 
-    # 3. Google Drive deletion
+    # Google Drive deletion
     drive_deleted = False
-    cfg = load_tax_config()
-    gas_url = (cfg.get('gas_url') or '').strip()
-    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
-
     if gas_url:
-        gas_res = delete_all_in_gas(gas_url, platform, month, include_old, root_id)
+        gas_res = delete_all_in_gas(gas_url, platform, month, include_old, root_id, report_type=rt)
         if gas_res.get('success'):
             drive_deleted = True
         elif 'Unknown action' in str(gas_res.get('error', '')):
-            # Fallback: delete files individually if GAS wasn't redeployed yet
             for f in active_files:
-                delete_in_gas(gas_url, platform, month, f, is_old=False, root_folder_id=root_id)
+                delete_in_gas(gas_url, platform, month, f, is_old=False, root_folder_id=root_id, report_type=rt)
             for f in old_files:
-                delete_in_gas(gas_url, platform, month, f, is_old=True, root_folder_id=root_id)
+                delete_in_gas(gas_url, platform, month, f, is_old=True, root_folder_id=root_id, report_type=rt)
             drive_deleted = True
     elif gdrive.is_connected and gdrive.root_folder_id:
-        plat_fid = gdrive.get_or_create_folder(platform)
+        rt_fid = gdrive.get_or_create_folder(rt.title())
+        plat_fid = gdrive.get_or_create_folder(platform, rt_fid) if rt_fid else None
         if plat_fid:
             month_fid = gdrive.get_or_create_folder(month, plat_fid)
             if month_fid:
                 drive_deleted = gdrive.empty_or_delete_folder(month_fid)
 
+    _last_tax_drive_sync_ts = 0.0
     return {
         'success': True,
+        'report_type': rt,
         'platform': platform,
         'month': month,
-        'deleted_count': local_deleted,
+        'deleted_count': max(local_deleted, len(manifest_keys)),
         'gdrive_deleted': drive_deleted
     }
 
 
-def sync_single_tax_file(platform, month, filename, is_old=False):
+def sync_single_tax_file(platform, month, filename, is_old=False, report_type='SALE'):
     """
     Syncs a single file to Google Drive via Google Apps Script Web App.
     """
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
     target_dir = os.path.join(month_dir, 'old') if is_old else month_dir
     fpath = os.path.join(target_dir, filename)
 
@@ -1531,15 +1701,16 @@ def sync_single_tax_file(platform, month, filename, is_old=False):
         return {'success': False, 'error': 'Google Apps Script Web App URL is not configured yet. Paste URL in Drive Settings.'}
 
     manifest = load_sync_manifest()
-    sync_key = get_file_sync_key(platform, month, filename, is_old=is_old)
+    sync_key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=rt)
     pcode = manifest.get(sync_key, {}).get('party_code') or extract_party_code(fpath, platform)
 
-    res = upload_to_gas(gas_url, fpath, filename, platform, month, pcode, root_id)
+    res = upload_to_gas(gas_url, fpath, filename, platform, month, pcode, root_id, report_type=rt)
     if res and res.get('success'):
         file_id = res.get('file_id', '')
-        mark_file_synced(platform, month, filename, drive_file_id=file_id, is_old=is_old, party_code=pcode)
+        mark_file_synced(platform, month, filename, drive_file_id=file_id, is_old=is_old, party_code=pcode, report_type=rt)
         return {
             'success': True,
+            'report_type': rt,
             'filename': filename,
             'is_synced': True,
             'file_id': file_id,
@@ -1549,7 +1720,7 @@ def sync_single_tax_file(platform, month, filename, is_old=False):
         return {'success': False, 'error': res.get('error', 'Sync failed') if res else 'No response from GAS'}
 
 
-def sync_all_local_to_drive(platform=None, month=None):
+def sync_all_local_to_drive(platform=None, month=None, report_type=None):
     """
     Syncs all locally stored files into Google Drive via Google Apps Script.
     """
@@ -1562,28 +1733,30 @@ def sync_all_local_to_drive(platform=None, month=None):
     manifest = load_sync_manifest()
     synced_count = 0
     errors = []
-    
+
+    rts = [normalize_report_type(report_type)] if report_type else VALID_REPORT_TYPES
     plats = [normalize_platform(platform)] if platform else VALID_PLATFORMS
-    for p in plats:
-        p_dir = os.path.join(TAX_STORAGE_DIR, p)
-        if not os.path.exists(p_dir):
-            continue
-        m_list = [month.lower()] if month else [d for d in os.listdir(p_dir) if os.path.isdir(os.path.join(p_dir, d))]
-        for m in m_list:
-            m_path = os.path.join(p_dir, m)
-            if not os.path.exists(m_path):
+    for rt in rts:
+        for p in plats:
+            p_dir = os.path.join(TAX_STORAGE_DIR, rt, p)
+            if not os.path.exists(p_dir):
                 continue
-            for f in os.listdir(m_path):
-                fpath = os.path.join(m_path, f)
-                if os.path.isfile(fpath) and not f.startswith('.'):
-                    sync_key = get_file_sync_key(p, m, f, is_old=False)
-                    pcode = manifest.get(sync_key, {}).get('party_code') or extract_party_code(fpath, p)
-                    res = upload_to_gas(gas_url, fpath, f, p, m, pcode, root_id)
-                    if res and res.get('success'):
-                        mark_file_synced(p, m, f, drive_file_id=res.get('file_id'), is_old=False, party_code=pcode)
-                        synced_count += 1
-                    else:
-                        errors.append(f"{f}: {res.get('error', 'Failed')}")
+            m_list = [normalize_month(month)] if month else [d for d in os.listdir(p_dir) if os.path.isdir(os.path.join(p_dir, d))]
+            for m in m_list:
+                m_path = os.path.join(p_dir, m)
+                if not os.path.exists(m_path):
+                    continue
+                for f in os.listdir(m_path):
+                    fpath = os.path.join(m_path, f)
+                    if os.path.isfile(fpath) and not f.startswith('.'):
+                        sync_key = get_file_sync_key(p, m, f, is_old=False, report_type=rt)
+                        pcode = manifest.get(sync_key, {}).get('party_code') or extract_party_code(fpath, p)
+                        res = upload_to_gas(gas_url, fpath, f, p, m, pcode, root_id, report_type=rt)
+                        if res and res.get('success'):
+                            mark_file_synced(p, m, f, drive_file_id=res.get('file_id'), is_old=False, party_code=pcode, report_type=rt)
+                            synced_count += 1
+                        else:
+                            errors.append(f"{f}: {res.get('error', 'Failed')}")
 
     return {
         'success': True,
@@ -1592,14 +1765,15 @@ def sync_all_local_to_drive(platform=None, month=None):
     }
 
 
-def export_month_as_zip(platform, month, output_zip_path):
+def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
     """
-    Bundles all active files of a platform's month into a single downloadable .zip archive.
+    Bundles all active files of a report_type + platform's month into a single downloadable .zip archive.
     If physical files are missing locally (e.g. on Render ephemeral disk), downloads them from Google Drive.
     """
+    rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
     month = normalize_month(month)
-    month_dir = os.path.join(TAX_STORAGE_DIR, platform, month)
+    month_dir = get_tax_month_dir(platform, month, report_type=rt)
 
     manifest = load_sync_manifest()
     files_added = 0
@@ -1617,9 +1791,11 @@ def export_month_as_zip(platform, month, output_zip_path):
 
         # 2. Add files recorded in manifest (Google Drive) that aren't on local disk
         for sync_key, s_info in manifest.items():
-            parts = sync_key.split('/')
-            if len(parts) == 3 and normalize_platform(parts[0]) == platform and normalize_month(parts[1]) == month:
-                fname = parts[2]
+            parsed = _parse_sync_key(sync_key)
+            if not parsed:
+                continue
+            k_rt, k_p, k_m, is_old, fname = parsed
+            if not is_old and k_rt == rt and k_p == platform and k_m == month:
                 if fname not in added_names:
                     d_id = s_info.get('drive_file_id')
                     if d_id:
@@ -1638,8 +1814,10 @@ def export_month_as_zip(platform, month, output_zip_path):
 
 def sync_with_google_drive():
     """
-    Queries Google Apps Script for the live structure in Google Drive.
-    If folders or files were deleted in Drive, syncs local manifest and status.
+    Two-way sync between Google Drive and local Tax Reports / manifest across SALE & RETURN:
+    - If files or month folders were deleted in Google Drive, removes them from manifest & local disk.
+    - If files exist in Google Drive (including after server sleep), restores them into manifest.
+    - Preserves newly uploaded local files with pending_upload=True until synced.
     """
     cfg = load_tax_config()
     gas_url = (cfg.get('gas_url') or '').strip()
@@ -1657,37 +1835,127 @@ def sync_with_google_drive():
         if not data.get('success'):
             return {'success': False, 'error': data.get('error', 'Unknown response from GAS')}
 
-        drive_platforms = data.get('platforms', {})
+        drive_report_types = data.get('report_types')
+        if not drive_report_types:
+            drive_report_types = {'SALE': {'platforms': data.get('platforms', {})}, 'RETURN': {'platforms': {}}}
+
         manifest = load_sync_manifest()
         manifest_changed = False
+        changed = False
 
+        # 1. Index all files currently alive in Google Drive across SALE & RETURN
+        drive_files_map = {}
+        for rt_raw, rt_obj in (drive_report_types or {}).items():
+            rt = normalize_report_type(rt_raw)
+            plats_obj = (rt_obj or {}).get('platforms', {}) if isinstance(rt_obj, dict) and 'platforms' in rt_obj else rt_obj
+            for plat_raw, p_obj in (plats_obj or {}).items():
+                p = normalize_platform(plat_raw)
+                months_obj = (p_obj or {}).get('months', {})
+                for m_raw, m_obj in months_obj.items():
+                    m = normalize_month(m_raw)
+                    for f_item in (m_obj or {}).get('files', []):
+                        fname = f_item.get('name')
+                        if fname:
+                            key = get_file_sync_key(p, m, fname, is_old=False, report_type=rt)
+                            drive_files_map[key] = f_item
+                    for f_item in (m_obj or {}).get('old_files', []):
+                        fname = f_item.get('name')
+                        if fname:
+                            key = get_file_sync_key(p, m, fname, is_old=True, report_type=rt)
+                            drive_files_map[key] = f_item
+
+        # 2. Remove manifest entries (and local copies) that are missing from Google Drive
         for sync_key, info in list(manifest.items()):
-            if not info.get('synced'):
+            if info.get('pending_upload') and not info.get('synced'):
                 continue
-            parts = sync_key.split('/')
-            if len(parts) < 3:
-                continue
-            p, m, fn = parts[0], parts[1], parts[2]
-            drive_m = drive_platforms.get(p, {}).get('months', {}).get(m)
-            if not drive_m:
-                # The whole month folder was deleted in Drive!
-                info['synced'] = False
-                info['drive_file_id'] = ''
-                manifest[sync_key] = info
+            if sync_key not in drive_files_map:
+                manifest.pop(sync_key, None)
                 manifest_changed = True
-            else:
-                drive_files = [f['name'] for f in drive_m.get('files', [])]
-                if fn not in drive_files:
-                    # File was deleted in Drive!
-                    info['synced'] = False
-                    info['drive_file_id'] = ''
-                    manifest[sync_key] = info
-                    manifest_changed = True
+                changed = True
+                parsed = _parse_sync_key(sync_key)
+                if parsed:
+                    rt, p, m, is_old, fn = parsed
+                    local_fp = os.path.join(get_tax_month_dir(p, m, report_type=rt), 'old', fn) if is_old else os.path.join(get_tax_month_dir(p, m, report_type=rt), fn)
+                    if os.path.isfile(local_fp):
+                        try:
+                            os.remove(local_fp)
+                        except Exception:
+                            pass
+
+        # 3. Clean local disk files not in Drive (unless pending_upload=True) and empty month folders
+        for rt in VALID_REPORT_TYPES:
+            for p in VALID_PLATFORMS:
+                p_dir = os.path.join(TAX_STORAGE_DIR, rt, p)
+                if not os.path.exists(p_dir):
+                    continue
+                for m in list(os.listdir(p_dir)):
+                    m_path = os.path.join(p_dir, m)
+                    if not os.path.isdir(m_path):
+                        continue
+                    for entry in list(os.listdir(m_path)):
+                        fpath = os.path.join(m_path, entry)
+                        if os.path.isfile(fpath) and not entry.startswith('.'):
+                            skey = get_file_sync_key(p, m, entry, is_old=False, report_type=rt)
+                            rec = manifest.get(skey, {})
+                            if skey not in drive_files_map and not (rec.get('pending_upload') and not rec.get('synced')):
+                                try:
+                                    os.remove(fpath)
+                                    changed = True
+                                except Exception:
+                                    pass
+                    old_dir = os.path.join(m_path, 'old')
+                    if os.path.isdir(old_dir):
+                        for entry in list(os.listdir(old_dir)):
+                            fpath = os.path.join(old_dir, entry)
+                            if os.path.isfile(fpath) and not entry.startswith('.'):
+                                skey = get_file_sync_key(p, m, entry, is_old=True, report_type=rt)
+                                rec = manifest.get(skey, {})
+                                if skey not in drive_files_map and not (rec.get('pending_upload') and not rec.get('synced')):
+                                    try:
+                                        os.remove(fpath)
+                                        changed = True
+                                    except Exception:
+                                        pass
+                    rem_active = [f for f in os.listdir(m_path) if os.path.isfile(os.path.join(m_path, f)) and not f.startswith('.')]
+                    rem_old = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')] if os.path.isdir(old_dir) else []
+                    if len(rem_active) == 0 and len(rem_old) == 0:
+                        safe_rmtree(m_path)
+
+        # Clean up any legacy root platform folders (AJIO/MYNTRA/FLIPKART directly under TAX_STORAGE_DIR)
+        for p in VALID_PLATFORMS:
+            legacy_p_dir = os.path.join(TAX_STORAGE_DIR, p)
+            if os.path.exists(legacy_p_dir):
+                safe_rmtree(legacy_p_dir)
+                changed = True
+
+        # 4. Restore/update Drive files into manifest (sleep recovery / Drive-only files)
+        for sync_key, f_item in drive_files_map.items():
+            parsed = _parse_sync_key(sync_key)
+            if not parsed:
+                continue
+            _, _, _, _, fname = parsed
+            existing = manifest.get(sync_key, {})
+            pcode = existing.get('party_code') or _infer_party_code_from_filename(fname)
+            drive_id = f_item.get('id', '')
+            drive_size = f_item.get('size', 0)
+            if (not existing.get('synced') or existing.get('pending_upload')
+                    or existing.get('drive_file_id') != drive_id
+                    or (not existing.get('party_code') and pcode)):
+                manifest[sync_key] = {
+                    'synced': True,
+                    'pending_upload': False,
+                    'synced_at': existing.get('synced_at') or f_item.get('updated_at') or datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    'drive_file_id': drive_id,
+                    'party_code': pcode,
+                    'size': drive_size
+                }
+                manifest_changed = True
+                changed = True
 
         if manifest_changed:
             save_sync_manifest(manifest)
 
-        return {'success': True, 'platforms': drive_platforms}
+        return {'success': True, 'changed': changed, 'report_types': drive_report_types}
     except Exception as e:
         return {'success': False, 'error': str(e)}
 
@@ -1751,7 +2019,7 @@ def cancel_bg_sync():
         return {'success': True, 'message': 'Sync cancellation requested'}
 
 
-def start_bg_sync(platform, month):
+def start_bg_sync(platform, month, report_type='SALE'):
     global _bg_sync_thread
     with _bg_sync_lock:
         state = load_bg_sync_state()
@@ -1763,18 +2031,21 @@ def start_bg_sync(platform, month):
                 'state': state
             }
 
-        all_tax_data = get_all_tax_data()
+        rt = normalize_report_type(report_type)
+        all_tax_data = get_all_tax_data(sync_drive=False)
         files_to_sync = []
 
         target_platforms = ['AJIO', 'MYNTRA', 'FLIPKART'] if str(platform).strip().upper() == 'ALL' else [normalize_platform(platform)]
         month_norm = normalize_month(month)
 
+        rt_platforms = all_tax_data.get('report_types', {}).get(rt, {}).get('platforms', {})
         for p in target_platforms:
-            p_data = all_tax_data.get('platforms', {}).get(p, {})
+            p_data = rt_platforms.get(p, {})
             m_data = p_data.get('months', {}).get(month_norm, {})
             files = m_data.get('files', [])
             for f in files:
                 files_to_sync.append({
+                    'report_type': rt,
                     'platform': p,
                     'month': month_norm,
                     'filename': f['filename'],
@@ -1785,10 +2056,11 @@ def start_bg_sync(platform, month):
         queue = pending_files if pending_files else files_to_sync
 
         if not queue:
-            return {'success': False, 'error': f"No files found to sync in {month_norm.upper()}."}
+            return {'success': False, 'error': f"No files found to sync in {rt} / {month_norm.upper()}."}
 
         new_state = {
             'is_running': True,
+            'report_type': rt,
             'platform': platform,
             'month': month_norm,
             'total': len(queue),
@@ -1798,7 +2070,7 @@ def start_bg_sync(platform, month):
             'percent': 0,
             'current_file': queue[0]['filename'],
             'current_platform': queue[0]['platform'],
-            'status_text': f"Starting sync (1 of {len(queue)})...",
+            'status_text': f"Starting {rt} sync (1 of {len(queue)})...",
             'should_cancel': False,
             'started_at': datetime.now().isoformat(),
             'updated_at': datetime.now().isoformat()
@@ -1814,7 +2086,7 @@ def start_bg_sync(platform, month):
 
         return {
             'success': True,
-            'message': f"Started background sync for {len(queue)} file(s).",
+            'message': f"Started background sync for {len(queue)} {rt} file(s).",
             'state': new_state
         }
 
@@ -1831,6 +2103,7 @@ def _bg_sync_worker(queue):
             save_bg_sync_state(state)
             return
 
+        f_rt = item.get('report_type', 'SALE')
         f_plat = item['platform']
         f_month = item['month']
         f_name = item['filename']
@@ -1840,12 +2113,12 @@ def _bg_sync_worker(queue):
         state['current_file'] = f_name
         state['current_platform'] = f_plat
         state['percent'] = percent
-        state['status_text'] = f"Syncing file {i + 1} of {total}..."
+        state['status_text'] = f"Syncing {f_rt} file {i + 1} of {total}..."
         state['updated_at'] = datetime.now().isoformat()
         save_bg_sync_state(state)
 
         try:
-            res = sync_single_tax_file(f_plat, f_month, f_name, is_old=False)
+            res = sync_single_tax_file(f_plat, f_month, f_name, is_old=False, report_type=f_rt)
             state = load_bg_sync_state()
             if res and res.get('success'):
                 state['completed'] = state.get('completed', 0) + 1

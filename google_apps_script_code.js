@@ -42,22 +42,26 @@ function doPost(e) {
     // ==========================================
 
     if (action === 'upload') {
+      var reportType = normalizeReportTypeName(data.report_type);
       var platform = data.platform || 'MYNTRA';
       var month = (data.month || 'sep').toLowerCase();
       var filename = data.filename;
       var partyCode = data.party_code || '';
       var base64Content = data.content;
 
-      var platFolder = getOrCreateFolder(rootFolder, capitalizePlatform(platform));
+      var rtFolder = getOrCreateFolder(rootFolder, reportType);
+      var platFolder = getOrCreateFolder(rtFolder, capitalizePlatform(platform));
       var monthFolder = getOrCreateFolder(platFolder, month);
 
-      if (partyCode) {
+      if (partyCode && partyCode !== 'NO DATA') {
+        var escapedParty = String(partyCode).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        var partyRe = new RegExp(escapedParty + '[AMF]\\.(xlsx|xls|csv)$', 'i');
         var existingFiles = monthFolder.getFiles();
         var oldFolder = null;
         while (existingFiles.hasNext()) {
           var ef = existingFiles.next();
           var efName = ef.getName();
-          if (efName.indexOf(partyCode) !== -1 && efName !== filename) {
+          if (!ef.isTrashed() && partyRe.test(efName) && efName !== filename) {
             if (!oldFolder) oldFolder = getOrCreateFolder(monthFolder, 'old');
             ef.moveTo(oldFolder);
           }
@@ -77,120 +81,248 @@ function doPost(e) {
         success: true,
         file_id: newFile.getId(),
         file_url: newFile.getUrl(),
-        filename: filename
+        filename: filename,
+        report_type: reportType.toUpperCase()
       });
     }
 
     if (action === 'rename') {
+      var reportType = normalizeReportTypeName(data.report_type);
       var platform = data.platform || 'MYNTRA';
       var month = (data.month || 'sep').toLowerCase();
       var oldName = data.old_filename;
       var newName = data.new_filename;
 
-      var platFolder = getOrCreateFolder(rootFolder, capitalizePlatform(platform));
-      var monthFolder = getOrCreateFolder(platFolder, month);
+      var rtFolder = findFolder(rootFolder, reportType, true);
+      var platFolder = rtFolder ? findFolder(rtFolder, platform, true) : null;
+      var monthFolder = platFolder ? findFolder(platFolder, month, true) : null;
+      if (!monthFolder) {
+        return jsonResponse({ success: true, renamed: 0 });
+      }
 
       var files = monthFolder.getFilesByName(oldName);
       var count = 0;
       while (files.hasNext()) {
         var f = files.next();
-        f.setName(newName);
-        count++;
+        if (!f.isTrashed()) {
+          f.setName(newName);
+          count++;
+        }
       }
       return jsonResponse({ success: true, renamed: count });
     }
 
     if (action === 'delete') {
+      var reportType = normalizeReportTypeName(data.report_type);
       var platform = data.platform || 'MYNTRA';
       var month = (data.month || 'sep').toLowerCase();
       var filename = data.filename;
       var isOld = data.is_old || false;
 
-      var platFolder = getOrCreateFolder(rootFolder, capitalizePlatform(platform));
-      var targetFolder = getOrCreateFolder(platFolder, month);
-      if (isOld) targetFolder = getOrCreateFolder(targetFolder, 'old');
-
-      var files = targetFolder.getFilesByName(filename);
-      while (files.hasNext()) {
-        files.next().setTrashed(true);
+      var rtFolder = findFolder(rootFolder, reportType, true);
+      var platFolder = rtFolder ? findFolder(rtFolder, platform, true) : null;
+      var monthFolder = platFolder ? findFolder(platFolder, month, true) : null;
+      if (!monthFolder) {
+        return jsonResponse({ success: true, deleted: 0 });
       }
-      return jsonResponse({ success: true });
+      var targetFolder = isOld ? findFolder(monthFolder, 'old', true) : monthFolder;
+      var deletedFiles = 0;
+      if (targetFolder) {
+        var files = targetFolder.getFilesByName(filename);
+        while (files.hasNext()) {
+          var f = files.next();
+          if (!f.isTrashed()) {
+            f.setTrashed(true);
+            deletedFiles++;
+          }
+        }
+        if (isOld) {
+          var remOld = targetFolder.getFiles();
+          var hasOldLeft = false;
+          while (remOld.hasNext()) {
+            if (!remOld.next().isTrashed()) { hasOldLeft = true; break; }
+          }
+          if (!hasOldLeft) {
+            try { targetFolder.setTrashed(true); } catch (e) {}
+          }
+        }
+      }
+
+      // If month folder has no active files and no old files left, trash month folder too
+      var hasActiveLeft = false;
+      var mFilesIter = monthFolder.getFiles();
+      while (mFilesIter.hasNext()) {
+        if (!mFilesIter.next().isTrashed()) { hasActiveLeft = true; break; }
+      }
+      var hasOldFolderFiles = false;
+      var oldSub = findFolder(monthFolder, 'old', true);
+      if (oldSub) {
+        var oFilesIter = oldSub.getFiles();
+        while (oFilesIter.hasNext()) {
+          if (!oFilesIter.next().isTrashed()) { hasOldFolderFiles = true; break; }
+        }
+      }
+      if (!hasActiveLeft && !hasOldFolderFiles) {
+        try { monthFolder.setTrashed(true); } catch (e) {}
+      }
+
+      return jsonResponse({ success: true, deleted: deletedFiles });
     }
 
     if (action === 'delete_all') {
+      var reportType = normalizeReportTypeName(data.report_type);
       var platform = data.platform || 'MYNTRA';
       var month = (data.month || 'sep').toLowerCase();
       var includeOld = data.include_old !== false;
 
-      var platFolder = getOrCreateFolder(rootFolder, capitalizePlatform(platform));
-      var targetFolder = getOrCreateFolder(platFolder, month);
+      var rtFolder = findFolder(rootFolder, reportType, true);
+      var platFolder = rtFolder ? findFolder(rtFolder, platform, true) : null;
+      var targetFolder = platFolder ? findFolder(platFolder, month, true) : null;
+      if (!targetFolder) {
+        return jsonResponse({ success: true, deleted_count: 0 });
+      }
 
       var count = 0;
       var files = targetFolder.getFiles();
       while (files.hasNext()) {
-        files.next().setTrashed(true);
-        count++;
-      }
-
-      if (includeOld) {
-        var oldFolders = targetFolder.getFoldersByName('old');
-        while (oldFolders.hasNext()) {
-          var of = oldFolders.next();
-          var oldFiles = of.getFiles();
-          while (oldFiles.hasNext()) {
-            oldFiles.next().setTrashed(true);
-            count++;
-          }
+        var mf = files.next();
+        if (!mf.isTrashed()) {
+          mf.setTrashed(true);
+          count++;
         }
       }
 
-      try {
-        targetFolder.setTrashed(true);
-      } catch (fErr) {}
+      if (includeOld) {
+        var oldFolder = findFolder(targetFolder, 'old', true);
+        if (oldFolder) {
+          var oldFiles = oldFolder.getFiles();
+          while (oldFiles.hasNext()) {
+            var ofile = oldFiles.next();
+            if (!ofile.isTrashed()) {
+              ofile.setTrashed(true);
+              count++;
+            }
+          }
+          try { oldFolder.setTrashed(true); } catch (e) {}
+        }
+        try {
+          targetFolder.setTrashed(true);
+        } catch (fErr) {}
+      }
 
       return jsonResponse({ success: true, deleted_count: count });
     }
 
-    if (action === 'get_drive_structure') {
+    if (action === 'get_drive_structure' || action === 'init_tax_folders') {
+      var reportTypes = ['SALE', 'RETURN'];
       var platforms = ['AJIO', 'MYNTRA', 'FLIPKART'];
-      var result = {};
 
-      for (var i = 0; i < platforms.length; i++) {
-        var plat = platforms[i];
-        result[plat] = { months: {} };
-        var platFolderIter = rootFolder.getFoldersByName(capitalizePlatform(plat));
-        if (platFolderIter.hasNext()) {
-          var pf = platFolderIter.next();
-          var monthFolders = pf.getFolders();
-          while (monthFolders.hasNext()) {
-            var mf = monthFolders.next();
-            if (!mf.isTrashed()) {
-              var mName = mf.getName().toLowerCase();
-              var filesList = [];
-              var mFiles = mf.getFiles();
-              while (mFiles.hasNext()) {
-                var file = mFiles.next();
-                if (!file.isTrashed()) {
-                  filesList.push({
-                    id: file.getId(),
-                    name: file.getName(),
-                    size: file.getSize()
-                  });
+      // Ensure Sale & Return folders (and Ajio, Myntra, Flipkart subfolders) exist
+      var saleRoot = getOrCreateFolder(rootFolder, 'Sale');
+      var returnRoot = getOrCreateFolder(rootFolder, 'Return');
+      for (var pi = 0; pi < platforms.length; pi++) {
+        var capPlat = capitalizePlatform(platforms[pi]);
+        var targetSalePlat = getOrCreateFolder(saleRoot, capPlat);
+        getOrCreateFolder(returnRoot, capPlat);
+
+        // Migrate any legacy root-level Ajio/Myntra/Flipkart folders into Sale/<Platform>
+        var legacyPlat = findFolder(rootFolder, platforms[pi], true);
+        if (legacyPlat) {
+          try {
+            var legMonths = legacyPlat.getFolders();
+            while (legMonths.hasNext()) {
+              var lm = legMonths.next();
+              if (!lm.isTrashed()) {
+                var targetMonth = getOrCreateFolder(targetSalePlat, lm.getName().toLowerCase());
+                var lmFiles = lm.getFiles();
+                while (lmFiles.hasNext()) {
+                  var lf = lmFiles.next();
+                  if (!lf.isTrashed()) lf.moveTo(targetMonth);
                 }
+                var lmOld = findFolder(lm, 'old', true);
+                if (lmOld) {
+                  var targetOld = getOrCreateFolder(targetMonth, 'old');
+                  var oldFs = lmOld.getFiles();
+                  while (oldFs.hasNext()) {
+                    var of = oldFs.next();
+                    if (!of.isTrashed()) of.moveTo(targetOld);
+                  }
+                }
+                try { lm.setTrashed(true); } catch (e) {}
               }
-              if (filesList.length > 0) {
-                result[plat].months[mName] = {
-                  month: mName,
-                  files_count: filesList.length,
-                  files: filesList
-                };
+            }
+            legacyPlat.setTrashed(true);
+          } catch (migErr) {}
+        }
+      }
+
+      var rtResult = {};
+
+      for (var rti = 0; rti < reportTypes.length; rti++) {
+        var rtKey = reportTypes[rti];
+        var rtFolder = rtKey === 'RETURN' ? returnRoot : saleRoot;
+        var platMap = {};
+
+        for (var i = 0; i < platforms.length; i++) {
+          var plat = platforms[i];
+          platMap[plat] = { months: {} };
+          var pf = rtFolder ? findFolder(rtFolder, plat, true) : null;
+          if (pf) {
+            var monthFolders = pf.getFolders();
+            while (monthFolders.hasNext()) {
+              var mf = monthFolders.next();
+              if (!mf.isTrashed()) {
+                var mName = mf.getName().toLowerCase();
+                var filesList = [];
+                var oldFilesList = [];
+                var mFiles = mf.getFiles();
+                while (mFiles.hasNext()) {
+                  var file = mFiles.next();
+                  if (!file.isTrashed()) {
+                    filesList.push({
+                      id: file.getId(),
+                      name: file.getName(),
+                      size: file.getSize(),
+                      updated_at: file.getLastUpdated().toISOString()
+                    });
+                  }
+                }
+                var oldSub = findFolder(mf, 'old', true);
+                if (oldSub) {
+                  var oFiles = oldSub.getFiles();
+                  while (oFiles.hasNext()) {
+                    var ofile = oFiles.next();
+                    if (!ofile.isTrashed()) {
+                      oldFilesList.push({
+                        id: ofile.getId(),
+                        name: ofile.getName(),
+                        size: ofile.getSize(),
+                        updated_at: ofile.getLastUpdated().toISOString()
+                      });
+                    }
+                  }
+                }
+                if (filesList.length > 0 || oldFilesList.length > 0) {
+                  platMap[plat].months[mName] = {
+                    month: mName,
+                    files_count: filesList.length,
+                    files: filesList,
+                    old_files_count: oldFilesList.length,
+                    old_files: oldFilesList
+                  };
+                }
               }
             }
           }
         }
+        rtResult[rtKey] = { platforms: platMap };
       }
 
-      return jsonResponse({ success: true, platforms: result });
+      return jsonResponse({
+        success: true,
+        report_types: rtResult,
+        platforms: rtResult.SALE.platforms
+      });
     }
 
     // ==========================================
@@ -506,6 +638,12 @@ function getOrCreateZipStorageFolder(rootFolder) {
   }
 
   return primary;
+}
+
+function normalizeReportTypeName(rt) {
+  var up = String(rt || 'SALE').trim().toUpperCase();
+  if (up.indexOf('RET') !== -1 || up.indexOf('CREDIT') !== -1 || up === 'CN') return 'Return';
+  return 'Sale';
 }
 
 function capitalizePlatform(p) {

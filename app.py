@@ -774,6 +774,7 @@ def sync_zip_drive():
 
 @app.route('/api/tax/upload', methods=['POST'])
 def upload_tax_report():
+    report_type = request.form.get('report_type', 'SALE')
     platform = request.form.get('platform', 'AJIO')
     month = request.form.get('month', '')
     
@@ -784,27 +785,31 @@ def upload_tax_report():
     if not files or files[0].filename == '':
         return jsonify({'success': False, 'error': 'No file selected for upload'}), 400
 
-    res = tax_processor.process_tax_upload(platform, month, files)
+    res = tax_processor.process_tax_upload(platform, month, files, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/data', methods=['GET'])
 def get_tax_data():
-    data = tax_processor.get_all_tax_data()
+    force = request.args.get('force') in ('1', 'true', 'yes')
+    data = tax_processor.get_all_tax_data(sync_drive=True, force_drive_sync=force)
     return jsonify({'success': True, 'data': data})
 
-@app.route('/api/tax/download/<platform>/<month>/<path:filename>', methods=['GET'])
-def download_tax_file(platform, month, filename):
+@app.route('/api/tax/download/<report_type>/<platform>/<month>/<path:filename>', methods=['GET'])
+@app.route('/api/tax/download/<platform>/<month>/<path:filename>', methods=['GET'], defaults={'report_type': 'SALE'})
+def download_tax_file(report_type, platform, month, filename):
+    rt = tax_processor.normalize_report_type(report_type)
     p = tax_processor.normalize_platform(platform)
     m = tax_processor.normalize_month(month)
     safe_file = os.path.basename(filename)
     is_old = ('/old/' in request.path or filename.startswith('old/'))
+    month_dir = tax_processor.get_tax_month_dir(p, m, report_type=rt)
     
     if is_old:
-        target_path = os.path.join(tax_processor.TAX_STORAGE_DIR, p, m, 'old', safe_file)
-        sync_key = f"{p}/{m}/old/{safe_file}"
+        target_path = os.path.join(month_dir, 'old', safe_file)
+        sync_key = tax_processor.get_file_sync_key(p, m, safe_file, is_old=True, report_type=rt)
     else:
-        target_path = os.path.join(tax_processor.TAX_STORAGE_DIR, p, m, safe_file)
-        sync_key = f"{p}/{m}/{safe_file}"
+        target_path = os.path.join(month_dir, safe_file)
+        sync_key = tax_processor.get_file_sync_key(p, m, safe_file, is_old=False, report_type=rt)
 
     if os.path.exists(target_path):
         return send_file(target_path, as_attachment=True, download_name=safe_file)
@@ -822,15 +827,17 @@ def download_tax_file(platform, month, filename):
 
     return jsonify({'error': 'File not found'}), 404
 
-@app.route('/api/tax/download_zip/<platform>/<month>', methods=['GET'])
-def download_tax_month_zip(platform, month):
+@app.route('/api/tax/download_zip/<report_type>/<platform>/<month>', methods=['GET'])
+@app.route('/api/tax/download_zip/<platform>/<month>', methods=['GET'], defaults={'report_type': 'SALE'})
+def download_tax_month_zip(report_type, platform, month):
+    rt = tax_processor.normalize_report_type(report_type)
     p = tax_processor.normalize_platform(platform)
     m = tax_processor.normalize_month(month)
     
-    temp_zip = os.path.join(tax_processor.TAX_STORAGE_DIR, f"{p}_{m}_tax_reports.zip")
-    success = tax_processor.export_month_as_zip(p, m, temp_zip)
+    temp_zip = os.path.join(tax_processor.TAX_STORAGE_DIR, f"{rt}_{p}_{m}_tax_reports.zip")
+    success = tax_processor.export_month_as_zip(p, m, temp_zip, report_type=rt)
     if not success or not os.path.exists(temp_zip):
-        return jsonify({'error': f'No files found for {p} in {m}'}), 404
+        return jsonify({'error': f'No files found for {rt} / {p} in {m}'}), 404
         
     @after_this_request
     def remove_zip(response):
@@ -841,11 +848,12 @@ def download_tax_month_zip(platform, month):
             pass
         return response
         
-    return send_file(temp_zip, as_attachment=True, download_name=f"{p}_{m.upper()}_TaxReports.zip")
+    return send_file(temp_zip, as_attachment=True, download_name=f"{rt}_{p}_{m.upper()}_TaxReports.zip")
 
 @app.route('/api/tax/rename', methods=['POST'])
 def rename_tax_file_route():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
     platform = payload.get('platform', 'AJIO')
     month = payload.get('month', '')
     old_name = payload.get('old_filename', '').strip()
@@ -854,12 +862,13 @@ def rename_tax_file_route():
     if not old_name or not new_name:
         return jsonify({'success': False, 'error': 'Filename cannot be empty'}), 400
 
-    res = tax_processor.rename_tax_file(platform, month, old_name, new_name)
+    res = tax_processor.rename_tax_file(platform, month, old_name, new_name, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/delete', methods=['POST'])
 def delete_tax_file_route():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
     platform = payload.get('platform', 'AJIO')
     month = payload.get('month', '')
     filename = payload.get('filename', '').strip()
@@ -868,12 +877,13 @@ def delete_tax_file_route():
     if not filename:
         return jsonify({'success': False, 'error': 'Filename required'}), 400
 
-    res = tax_processor.delete_tax_file(platform, month, filename, is_old=is_old)
+    res = tax_processor.delete_tax_file(platform, month, filename, is_old=is_old, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/delete_all', methods=['POST'])
 def delete_all_tax_files_route():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
     platform = payload.get('platform', 'AJIO')
     month = payload.get('month', '')
     include_old = bool(payload.get('include_old', True))
@@ -881,7 +891,7 @@ def delete_all_tax_files_route():
     if not month:
         return jsonify({'success': False, 'error': 'Month required'}), 400
 
-    res = tax_processor.delete_all_tax_files(platform, month, include_old=include_old)
+    res = tax_processor.delete_all_tax_files(platform, month, include_old=include_old, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/config', methods=['GET', 'POST'])
@@ -914,6 +924,7 @@ def tax_config_route():
 @app.route('/api/tax/sync_file', methods=['POST'])
 def sync_single_tax_file_route():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
     platform = payload.get('platform', 'AJIO')
     month = payload.get('month', '')
     filename = payload.get('filename', '').strip()
@@ -922,15 +933,16 @@ def sync_single_tax_file_route():
     if not filename or not month:
         return jsonify({'success': False, 'error': 'Month and Filename required'}), 400
 
-    res = tax_processor.sync_single_tax_file(platform, month, filename, is_old=is_old)
+    res = tax_processor.sync_single_tax_file(platform, month, filename, is_old=is_old, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/sync_to_drive', methods=['POST'])
 def sync_tax_to_drive():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type')
     platform = payload.get('platform')
     month = payload.get('month')
-    res = tax_processor.sync_all_local_to_drive(platform, month)
+    res = tax_processor.sync_all_local_to_drive(platform, month, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/sync_drive_structure', methods=['POST'])
@@ -941,9 +953,10 @@ def sync_drive_structure():
 @app.route('/api/tax/start_sync', methods=['POST'])
 def start_tax_sync():
     payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
     platform = payload.get('platform', 'AJIO')
     month = payload.get('month', '')
-    res = tax_processor.start_bg_sync(platform, month)
+    res = tax_processor.start_bg_sync(platform, month, report_type=report_type)
     return jsonify(res)
 
 @app.route('/api/tax/sync_status', methods=['GET'])

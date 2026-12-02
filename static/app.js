@@ -2278,9 +2278,12 @@ async function deleteSinglePartyZip(platform, partyCode) {
    TAX REPORTS SYSTEM (AUTO-RENAMING, 3-MONTH ROLLING, DRIVE SYNC)
    ========================================================================== */
 
+let taxActiveReportType = 'SALE';
+let taxUploadReportType = 'SALE';
 let taxActivePlatform = 'AJIO';
 let taxActiveMonth = '';
 let taxAllData = {
+    report_types: {},
     platforms: {},
     drive_configured: false,
     drive_status: 'Local Storage Only',
@@ -2288,7 +2291,99 @@ let taxAllData = {
 };
 let taxSearchQuery = '';
 let taxOldAccordionOpen = false;
-let taxRenameState = { platform: '', month: '', old_filename: '' };
+let taxRenameState = { report_type: 'SALE', platform: '', month: '', old_filename: '' };
+
+function getTaxPlatformsMap(rt = taxActiveReportType) {
+    const typeKey = (rt || 'SALE').toUpperCase();
+    return taxAllData.report_types?.[typeKey]?.platforms || (typeKey === 'SALE' ? taxAllData.platforms : {}) || {};
+}
+
+function renderTaxUploadReportTypeButtons() {
+    ['SALE', 'RETURN'].forEach(t => {
+        const btn = document.getElementById(`taxUploadTypeBtn-${t}`);
+        if (!btn) return;
+        const isActive = (taxUploadReportType === t);
+        if (isActive) {
+            const bg = t === 'RETURN' ? 'bg-rose-600' : 'bg-emerald-600';
+            btn.className = `px-3 py-1.5 rounded-md text-xs font-bold ${bg} text-white shadow-2xs transition flex items-center gap-1.5`;
+            const icon = btn.querySelector('i');
+            if (icon) icon.className = icon.className.replace(/text-[a-z]+-[0-9]+/g, '').replace('text-white', '').trim() + ' text-white';
+        } else {
+            btn.className = 'px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition flex items-center gap-1.5';
+            const icon = btn.querySelector('i');
+            if (icon) {
+                const ic = t === 'RETURN' ? 'text-rose-600' : 'text-emerald-600';
+                icon.className = icon.className.replace(/text-[a-z]+-[0-9]+/g, '').replace('text-white', '').trim() + ' ' + ic;
+            }
+        }
+    });
+}
+
+function switchTaxUploadReportType(rt) {
+    const normalized = (rt || 'SALE').toUpperCase() === 'RETURN' ? 'RETURN' : 'SALE';
+    taxUploadReportType = normalized;
+    taxActiveReportType = normalized;
+    renderTaxUploadReportTypeButtons();
+    renderTaxReportTypeTabs();
+}
+
+function switchTaxReportType(rt) {
+    const normalized = (rt || 'SALE').toUpperCase() === 'RETURN' ? 'RETURN' : 'SALE';
+    taxActiveReportType = normalized;
+    taxUploadReportType = normalized;
+    const validMonths = getValidPlatformMonths(taxActivePlatform);
+    if (validMonths.length > 0) {
+        if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
+            taxActiveMonth = validMonths[0];
+        }
+    } else {
+        taxActiveMonth = '';
+    }
+    const selFiles = document.getElementById('taxUploadMonthSelectFiles');
+    if (selFiles && taxActiveMonth) selFiles.value = taxActiveMonth;
+
+    renderTaxUploadReportTypeButtons();
+    renderTaxReportTypeTabs();
+    renderTaxPlatformTabs();
+    renderTaxMonthChips();
+    renderTaxFilesTable();
+}
+
+function renderTaxReportTypeTabs() {
+    ['SALE', 'RETURN'].forEach(rt => {
+        const btn = document.getElementById(`taxReportTypeBtn-${rt}`);
+        const countEl = document.getElementById(`taxReportTypeCount-${rt}`);
+        const total = taxAllData.report_types?.[rt]?.total_files ?? 0;
+        if (countEl) countEl.textContent = total;
+        if (!btn) return;
+
+        const isActive = (taxActiveReportType === rt);
+        const icon = btn.querySelector('i');
+        if (isActive) {
+            const bg = rt === 'RETURN' ? 'bg-rose-600' : 'bg-emerald-600';
+            btn.className = `px-4 py-2 rounded-lg text-xs font-bold ${bg} text-white shadow-2xs transition flex items-center gap-2`;
+            if (icon) icon.className = icon.className.replace(/text-[a-z]+-[0-9]+/g, '').replace('text-white', '').trim() + ' text-white';
+            if (countEl) {
+                countEl.className = `px-1.5 py-0.2 rounded-full text-[10px] ${rt === 'RETURN' ? 'bg-rose-700 text-rose-100' : 'bg-emerald-700 text-emerald-100'}`;
+            }
+        } else {
+            btn.className = 'px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition flex items-center gap-2';
+            if (icon) {
+                const ic = rt === 'RETURN' ? 'text-rose-600' : 'text-emerald-600';
+                icon.className = icon.className.replace(/text-[a-z]+-[0-9]+/g, '').replace('text-white', '').trim() + ' ' + ic;
+            }
+            if (countEl) {
+                countEl.className = 'px-1.5 py-0.2 rounded-full text-[10px] bg-slate-100 text-slate-600';
+            }
+        }
+    });
+
+    const hintEl = document.getElementById('taxActiveReportTypeHint');
+    if (hintEl) {
+        const cls = taxActiveReportType === 'RETURN' ? 'text-rose-700' : 'text-emerald-700';
+        hintEl.innerHTML = `Viewing <strong class="${cls}">${taxActiveReportType}</strong> reports (AJIO, Myntra, Flipkart)`;
+    }
+}
 
 function getCurrentMonthCode() {
     const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -2345,14 +2440,14 @@ function syncTaxMonthSelection(monthVal) {
 async function loadTaxReports(showToastMsg = true) {
     if (showToastMsg) showToast('Loading Tax Reports...', 'info');
     try {
-        const res = await fetch('/api/tax/data');
+        const res = await fetch(showToastMsg ? '/api/tax/data?force=1' : '/api/tax/data');
         const result = await res.json();
         if (!result.success) {
             if (showToastMsg) showToast(result.error || 'Failed to load tax data', 'error');
             return;
         }
 
-        taxAllData = result.data || { platforms: {}, gdrive_status: {} };
+        taxAllData = result.data || { report_types: {}, platforms: {}, gdrive_status: {} };
         const gStatus = taxAllData.gdrive_status || {};
         updateTaxDriveBadge(gStatus.message, gStatus.connected);
 
@@ -2369,19 +2464,15 @@ async function loadTaxReports(showToastMsg = true) {
         const selFiles = document.getElementById('taxUploadMonthSelectFiles');
         if (selFiles && taxActiveMonth) selFiles.value = taxActiveMonth;
 
+        renderTaxReportTypeTabs();
         renderTaxPlatformTabs();
         renderTaxMonthChips();
         renderTaxFilesTable();
 
         if (showToastMsg) showToast('Tax reports loaded', 'success');
 
-        // Background sync check with Google Drive to keep manifest in sync
+        // Check active background sync progress if any
         checkAndPollSyncStatus();
-        fetch('/api/tax/sync_drive_structure', { method: 'POST' }).then(r => r.json()).then(dRes => {
-            if (dRes && dRes.success) {
-                // Background Drive structure verified
-            }
-        }).catch(() => {});
     } catch (err) {
         console.error(err);
         if (showToastMsg) showToast('Error connecting to tax API', 'error');
@@ -2389,10 +2480,11 @@ async function loadTaxReports(showToastMsg = true) {
 }
 
 function getValidPlatformMonths(platform) {
+    const platsMap = getTaxPlatformsMap();
     if (platform === 'ALL') {
         const monthSet = new Set();
         ['AJIO', 'MYNTRA', 'FLIPKART'].forEach(p => {
-            const platMonthsObj = taxAllData.platforms?.[p]?.months || {};
+            const platMonthsObj = platsMap?.[p]?.months || {};
             Object.keys(platMonthsObj).forEach(m => {
                 const d = platMonthsObj[m];
                 if ((d.files && d.files.length > 0) || (d.old_files && d.old_files.length > 0)) {
@@ -2408,7 +2500,7 @@ function getValidPlatformMonths(platform) {
             return a.localeCompare(b);
         });
     }
-    const platMonthsObj = taxAllData.platforms?.[platform]?.months || {};
+    const platMonthsObj = platsMap?.[platform]?.months || {};
     return Object.keys(platMonthsObj).filter(m => {
         const d = platMonthsObj[m];
         return (d.files && d.files.length > 0) || (d.old_files && d.old_files.length > 0);
@@ -2494,13 +2586,14 @@ function renderTaxMonthChips() {
 
     validMonths.forEach(m => {
         const mLower = m.toLowerCase();
+        const platsMap = getTaxPlatformsMap();
         let filesCount = 0;
         if (taxActivePlatform === 'ALL') {
             ['AJIO', 'MYNTRA', 'FLIPKART'].forEach(p => {
-                filesCount += taxAllData.platforms?.[p]?.months?.[mLower]?.files?.length || 0;
+                filesCount += platsMap?.[p]?.months?.[mLower]?.files?.length || 0;
             });
         } else {
-            const platMonthsObj = taxAllData.platforms?.[taxActivePlatform]?.months || {};
+            const platMonthsObj = platsMap?.[taxActivePlatform]?.months || {};
             filesCount = platMonthsObj[mLower]?.files?.length || 0;
         }
 
@@ -2546,21 +2639,22 @@ function renderTaxFilesTable() {
 
     let allFiles = [];
     let oldFiles = [];
+    const platsMap = getTaxPlatformsMap();
 
     if (taxActivePlatform === 'ALL') {
         ['AJIO', 'MYNTRA', 'FLIPKART'].forEach(p => {
-            const mData = taxActiveMonth ? (taxAllData.platforms?.[p]?.months?.[taxActiveMonth] || { files: [], old_files: [] }) : { files: [], old_files: [] };
+            const mData = taxActiveMonth ? (platsMap?.[p]?.months?.[taxActiveMonth] || { files: [], old_files: [] }) : { files: [], old_files: [] };
             (mData.files || []).forEach(f => {
-                allFiles.push({ ...f, _platform: p, _month: taxActiveMonth });
+                allFiles.push({ ...f, _platform: p, _month: taxActiveMonth, _report_type: taxActiveReportType });
             });
             (mData.old_files || []).forEach(f => {
-                oldFiles.push({ ...f, _platform: p, _month: taxActiveMonth });
+                oldFiles.push({ ...f, _platform: p, _month: taxActiveMonth, _report_type: taxActiveReportType });
             });
         });
     } else {
-        const monthData = taxActiveMonth ? (taxAllData.platforms?.[taxActivePlatform]?.months?.[taxActiveMonth] || { files: [], old_files: [] }) : { files: [], old_files: [] };
-        allFiles = (monthData.files || []).map(f => ({ ...f, _platform: taxActivePlatform, _month: taxActiveMonth }));
-        oldFiles = (monthData.old_files || []).map(f => ({ ...f, _platform: taxActivePlatform, _month: taxActiveMonth }));
+        const monthData = taxActiveMonth ? (platsMap?.[taxActivePlatform]?.months?.[taxActiveMonth] || { files: [], old_files: [] }) : { files: [], old_files: [] };
+        allFiles = (monthData.files || []).map(f => ({ ...f, _platform: taxActivePlatform, _month: taxActiveMonth, _report_type: taxActiveReportType }));
+        oldFiles = (monthData.old_files || []).map(f => ({ ...f, _platform: taxActivePlatform, _month: taxActiveMonth, _report_type: taxActiveReportType }));
     }
 
     // Filter files
@@ -2635,6 +2729,7 @@ function renderTaxFilesTable() {
     }
 
     tbody.innerHTML = filteredFiles.map((f, idx) => {
+        const fileRt = f._report_type || f.report_type || taxActiveReportType;
         const filePlat = f._platform || taxActivePlatform;
         const fileMonth = f._month || taxActiveMonth;
         const channelBadgeHtml = getPlatformChannelBadge(filePlat);
@@ -2658,7 +2753,7 @@ function renderTaxFilesTable() {
             ? `<button type="button" class="p-1.5 text-emerald-600 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition" title="Synced to Google Drive (${f.synced_at || 'Synced'})">
                 <i class="fa-brands fa-google-drive text-xs"></i>
                </button>`
-            : `<button type="button" onclick="syncSingleFileRow('${filePlat}', '${fileMonth}', '${rawFnEscaped}', this)" class="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition active:scale-95 shadow-2xs" title="Not synced to Google Drive. Click to sync this file now!">
+            : `<button type="button" onclick="syncSingleFileRow('${filePlat}', '${fileMonth}', '${rawFnEscaped}', this, '${fileRt}')" class="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition active:scale-95 shadow-2xs" title="Not synced to Google Drive. Click to sync this file now!">
                 <i class="fa-brands fa-google-drive text-xs"></i>
                </button>`;
 
@@ -2685,13 +2780,13 @@ function renderTaxFilesTable() {
                 <td class="py-2.5 px-4 text-center">
                     <div class="inline-flex items-center gap-1.5">
                         ${driveActionBtn}
-                        <button onclick="openTaxRenameModal('${filePlat}', '${fileMonth}', '${rawFnEscaped}')" class="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition" title="Rename file">
+                        <button onclick="openTaxRenameModal('${filePlat}', '${fileMonth}', '${rawFnEscaped}', '${fileRt}')" class="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition" title="Rename file">
                             <i class="fa-solid fa-pen-to-square text-xs"></i>
                         </button>
-                        <a href="/api/tax/download/${filePlat}/${fileMonth}/${escapedFn}" download class="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition" title="Download Excel">
+                        <a href="/api/tax/download/${fileRt}/${filePlat}/${fileMonth}/${escapedFn}" download class="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition" title="Download Excel">
                             <i class="fa-solid fa-download text-xs"></i>
                         </a>
-                        <button onclick="deleteTaxReportFile('${filePlat}', '${fileMonth}', '${rawFnEscaped}', false)" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition" title="Delete file">
+                        <button onclick="deleteTaxReportFile('${filePlat}', '${fileMonth}', '${rawFnEscaped}', false, '${fileRt}')" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition" title="Delete file">
                             <i class="fa-solid fa-trash text-xs"></i>
                         </button>
                     </div>
@@ -2720,6 +2815,7 @@ function renderTaxOldFilesAccordion(oldFiles) {
     if (countEl) countEl.textContent = oldFiles.length;
 
     tbody.innerHTML = oldFiles.map(f => {
+        const fRt = f._report_type || f.report_type || taxActiveReportType;
         const fPlat = f._platform || taxActivePlatform;
         const fMonth = f._month || taxActiveMonth;
         const channelBadgeHtml = getPlatformChannelBadge(fPlat);
@@ -2736,10 +2832,10 @@ function renderTaxOldFilesAccordion(oldFiles) {
                 <td class="py-1.5 px-3 text-center text-slate-400 text-[11px]">${f.archived_at || '-'}</td>
                 <td class="py-1.5 px-3 text-center">
                     <div class="inline-flex items-center gap-1.5">
-                        <a href="/api/tax/download/${fPlat}/${fMonth}/${escapedFn}?is_old=true" download class="p-1 text-slate-500 hover:text-blue-600 rounded transition" title="Download">
+                        <a href="/api/tax/download/${fRt}/${fPlat}/${fMonth}/${escapedFn}?is_old=true" download class="p-1 text-slate-500 hover:text-blue-600 rounded transition" title="Download">
                             <i class="fa-solid fa-download text-xs"></i>
                         </a>
-                        <button onclick="deleteTaxReportFile('${fPlat}', '${fMonth}', '${rawFnEscaped}', true)" class="p-1 text-slate-500 hover:text-rose-600 rounded transition" title="Delete permanently">
+                        <button onclick="deleteTaxReportFile('${fPlat}', '${fMonth}', '${rawFnEscaped}', true, '${fRt}')" class="p-1 text-slate-500 hover:text-rose-600 rounded transition" title="Delete permanently">
                             <i class="fa-solid fa-trash text-xs"></i>
                         </button>
                     </div>
@@ -2769,14 +2865,16 @@ async function uploadTaxReportFiles(platform, files) {
 
     const selFiles = document.getElementById('taxUploadMonthSelectFiles');
     const month = (selFiles ? selFiles.value : taxActiveMonth) || getCurrentMonthCode();
+    const selectedRt = taxUploadReportType || 'SALE';
 
     const statusEl = document.getElementById(`taxUploadStatus-${platform}`);
     if (statusEl) {
-        statusEl.innerHTML = `<span class="text-amber-600 font-medium flex items-center gap-1.5"><i class="fa-solid fa-spinner fa-spin"></i> Processing & renaming ${files.length} file(s)...</span>`;
+        statusEl.innerHTML = `<span class="text-amber-600 font-medium flex items-center gap-1.5"><i class="fa-solid fa-spinner fa-spin"></i> Processing & renaming ${files.length} ${selectedRt} file(s)...</span>`;
     }
-    showToast(`Processing ${files.length} ${platform} tax report(s) for ${month.toUpperCase()}...`, 'info');
+    showToast(`Processing ${files.length} ${platform} (${selectedRt}) tax report(s) for ${month.toUpperCase()}...`, 'info');
 
     const formData = new FormData();
+    formData.append('report_type', selectedRt);
     formData.append('platform', platform);
     formData.append('month', month);
     for (let i = 0; i < files.length; i++) {
@@ -2803,15 +2901,22 @@ async function uploadTaxReportFiles(platform, files) {
             return;
         }
 
+        const finalRt = result.report_type || selectedRt;
+        const autoRoutedCount = (result.results || []).filter(r => r.auto_routed).length;
+        const routeNote = autoRoutedCount > 0 ? ` • Auto-detected as ${finalRt}` : '';
+
         if (statusEl) {
-            statusEl.innerHTML = `<span class="text-emerald-600 font-medium"><i class="fa-solid fa-circle-check"></i> ${result.uploaded_count} uploaded (${result.renamed_count} auto-renamed)</span>`;
+            statusEl.innerHTML = `<span class="text-emerald-600 font-medium"><i class="fa-solid fa-circle-check"></i> ${result.uploaded_count} uploaded to ${finalRt} (${result.renamed_count} auto-renamed)${routeNote}</span>`;
             setTimeout(() => { if (statusEl) statusEl.innerHTML = ''; }, 6000);
         }
 
-        showToast(`✅ Successfully processed ${result.uploaded_count} file(s) for ${platform} (${month.toUpperCase()})!`, 'success');
+        showToast(`✅ Processed ${result.uploaded_count} file(s) in ${finalRt} / ${platform} (${month.toUpperCase()})${routeNote}!`, 'success');
 
+        taxActiveReportType = finalRt;
+        taxUploadReportType = finalRt;
         taxActivePlatform = platform;
         taxActiveMonth = month;
+        renderTaxUploadReportTypeButtons();
         await loadTaxReports(false);
     } catch (err) {
         console.error(err);
@@ -2827,20 +2932,21 @@ function downloadActiveMonthZip() {
         showToast('No active platform or month selected', 'error');
         return;
     }
+    const platsMap = getTaxPlatformsMap();
     if (taxActivePlatform === 'ALL') {
         const activePlatformsWithFiles = ['AJIO', 'MYNTRA', 'FLIPKART'].filter(p => {
-            const mData = taxAllData.platforms?.[p]?.months?.[taxActiveMonth];
+            const mData = platsMap?.[p]?.months?.[taxActiveMonth];
             return mData && mData.files && mData.files.length > 0;
         });
         if (activePlatformsWithFiles.length === 0) {
-            showToast(`No files to download in ${taxActiveMonth.toUpperCase()} across any platform`, 'error');
+            showToast(`No files to download in ${taxActiveMonth.toUpperCase()} across any platform (${taxActiveReportType})`, 'error');
             return;
         }
-        showToast(`Downloading ZIPs for ${activePlatformsWithFiles.join(', ')}...`, 'info');
+        showToast(`Downloading ${taxActiveReportType} ZIPs for ${activePlatformsWithFiles.join(', ')}...`, 'info');
         activePlatformsWithFiles.forEach((p, idx) => {
             setTimeout(() => {
                 const a = document.createElement('a');
-                a.href = `/api/tax/download_zip/${p}/${taxActiveMonth}`;
+                a.href = `/api/tax/download_zip/${taxActiveReportType}/${p}/${taxActiveMonth}`;
                 a.download = '';
                 document.body.appendChild(a);
                 a.click();
@@ -2849,17 +2955,17 @@ function downloadActiveMonthZip() {
         });
         return;
     }
-    const monthData = taxAllData.platforms?.[taxActivePlatform]?.months?.[taxActiveMonth];
+    const monthData = platsMap?.[taxActivePlatform]?.months?.[taxActiveMonth];
     if (!monthData || !monthData.files || monthData.files.length === 0) {
-        showToast(`No files to download in ${taxActiveMonth.toUpperCase()} (${taxActivePlatform})`, 'error');
+        showToast(`No files to download in ${taxActiveMonth.toUpperCase()} (${taxActiveReportType} / ${taxActivePlatform})`, 'error');
         return;
     }
-    showToast(`Downloading ${taxActivePlatform} ${taxActiveMonth.toUpperCase()} ZIP bundle...`, 'info');
-    window.location.href = `/api/tax/download_zip/${taxActivePlatform}/${taxActiveMonth}`;
+    showToast(`Downloading ${taxActiveReportType} / ${taxActivePlatform} ${taxActiveMonth.toUpperCase()} ZIP bundle...`, 'info');
+    window.location.href = `/api/tax/download_zip/${taxActiveReportType}/${taxActivePlatform}/${taxActiveMonth}`;
 }
 
-function openTaxRenameModal(platform, month, filename) {
-    taxRenameState = { platform, month, old_filename: filename };
+function openTaxRenameModal(platform, month, filename, reportType = taxActiveReportType) {
+    taxRenameState = { report_type: reportType || taxActiveReportType, platform, month, old_filename: filename };
     
     // Split name and extension
     const lastDotIdx = filename.lastIndexOf('.');
@@ -2889,7 +2995,7 @@ function openTaxRenameModal(platform, month, filename) {
 function closeTaxRenameModal() {
     const modal = document.getElementById('taxRenameModal');
     if (modal) modal.classList.add('hidden');
-    taxRenameState = { platform: '', month: '', old_filename: '' };
+    taxRenameState = { report_type: taxActiveReportType, platform: '', month: '', old_filename: '' };
 }
 
 async function handleTaxRenameSubmit(e) {
@@ -2927,6 +3033,7 @@ async function handleTaxRenameSubmit(e) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                report_type: taxRenameState.report_type || taxActiveReportType,
                 platform: taxRenameState.platform,
                 month: taxRenameState.month,
                 old_filename: taxRenameState.old_filename,
@@ -2952,7 +3059,7 @@ async function handleTaxRenameSubmit(e) {
     }
 }
 
-async function deleteTaxReportFile(platform, month, filename, isOld = false) {
+async function deleteTaxReportFile(platform, month, filename, isOld = false, reportType = taxActiveReportType) {
     const confirmed = await showCustomConfirm({
         title: 'Delete Tax Report File?',
         message: `Are you sure you want to delete "${filename}"?\n\nThis will permanently delete it locally and remove it from Google Drive.`,
@@ -2969,7 +3076,7 @@ async function deleteTaxReportFile(platform, month, filename, isOld = false) {
         const res = await fetch('/api/tax/delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ platform, month, filename, is_old: isOld })
+            body: JSON.stringify({ report_type: reportType || taxActiveReportType, platform, month, filename, is_old: isOld })
         });
         const result = await res.json();
         if (result.success) {
@@ -2985,15 +3092,17 @@ async function deleteTaxReportFile(platform, month, filename, isOld = false) {
 }
 
 async function confirmDeleteAllMonthFiles() {
+    const rt = taxActiveReportType;
     const platform = taxActivePlatform;
     const month = taxActiveMonth;
     if (!platform || !month) return;
+    const platsMap = getTaxPlatformsMap(rt);
 
     if (platform === 'ALL') {
         let totalCount = 0;
         const platsWithFiles = [];
         ['AJIO', 'MYNTRA', 'FLIPKART'].forEach(p => {
-            const mData = taxAllData?.platforms?.[p]?.months?.[month];
+            const mData = platsMap?.[p]?.months?.[month];
             const cnt = (mData?.files?.length || 0) + (mData?.old_files?.length || 0);
             if (cnt > 0) {
                 totalCount += cnt;
@@ -3002,13 +3111,13 @@ async function confirmDeleteAllMonthFiles() {
         });
 
         if (totalCount === 0) {
-            showToast(`No files to delete in ${month.toUpperCase()} across all platforms.`, 'info');
+            showToast(`No files to delete in ${month.toUpperCase()} across all platforms (${rt}).`, 'info');
             return;
         }
 
         const confirmed = await showCustomConfirm({
-            title: `Delete All ${month.toUpperCase()} Files Across ALL Platforms?`,
-            message: `Are you sure you want to delete ALL files in ${month.toUpperCase()} across ALL platforms (${platsWithFiles.join(', ')})?\n\nTotal: ${totalCount} file(s)\n\n⚠️ This will permanently remove them from BOTH local server and Google Drive.`,
+            title: `Delete All ${rt} / ${month.toUpperCase()} Files Across ALL Platforms?`,
+            message: `Are you sure you want to delete ALL ${rt} files in ${month.toUpperCase()} across ALL platforms (${platsWithFiles.join(', ')})?\n\nTotal: ${totalCount} file(s)\n\n⚠️ This will permanently remove them from BOTH local server and Google Drive.`,
             icon: 'fa-trash-can',
             iconColor: 'text-rose-600',
             iconBg: 'bg-rose-100',
@@ -3017,40 +3126,40 @@ async function confirmDeleteAllMonthFiles() {
         });
         if (!confirmed) return;
 
-        showToast(`Deleting all ${month.toUpperCase()} files across all platforms...`, 'info', 5000);
+        showToast(`Deleting all ${rt} / ${month.toUpperCase()} files across all platforms...`, 'info', 5000);
         for (const p of ['AJIO', 'MYNTRA', 'FLIPKART']) {
             try {
                 await fetch('/api/tax/delete_all', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ platform: p, month: month, include_old: true })
+                    body: JSON.stringify({ report_type: rt, platform: p, month: month, include_old: true })
                 });
             } catch (err) {
                 console.error(err);
             }
         }
-        showToast(`Successfully cleared all ${month.toUpperCase()} files across all platforms!`, 'success');
+        showToast(`Successfully cleared all ${rt} / ${month.toUpperCase()} files across all platforms!`, 'success');
         await loadTaxReports(false);
         return;
     }
 
-    const pData = taxAllData?.platforms?.[platform];
+    const pData = platsMap?.[platform];
     const mData = pData?.months?.[month];
     const activeCount = mData?.files_count || (mData?.files?.length || 0);
     const oldCount = mData?.old_files_count || (mData?.old_files?.length || 0);
     const totalCount = activeCount + oldCount;
 
     if (totalCount === 0) {
-        showToast(`No files to delete in ${month.toUpperCase()} (${platform}).`, 'info');
+        showToast(`No files to delete in ${month.toUpperCase()} (${rt} / ${platform}).`, 'info');
         return;
     }
 
     const messageText = oldCount > 0
-        ? `Are you sure you want to delete ALL files in ${month.toUpperCase()} (${platform})?\n\n• ${activeCount} active file(s)\n• ${oldCount} archived file(s) in 'old/'\n\n⚠️ This will permanently remove all ${totalCount} files from BOTH local server and Google Drive.`
-        : `Are you sure you want to delete ALL ${activeCount} files in ${month.toUpperCase()} (${platform})?\n\n⚠️ This will permanently remove them from BOTH local server and Google Drive.`;
+        ? `Are you sure you want to delete ALL ${rt} files in ${month.toUpperCase()} (${platform})?\n\n• ${activeCount} active file(s)\n• ${oldCount} archived file(s) in 'old/'\n\n⚠️ This will permanently remove all ${totalCount} files from BOTH local server and Google Drive.`
+        : `Are you sure you want to delete ALL ${activeCount} ${rt} files in ${month.toUpperCase()} (${platform})?\n\n⚠️ This will permanently remove them from BOTH local server and Google Drive.`;
 
     const confirmed = await showCustomConfirm({
-        title: `Delete All ${month.toUpperCase()} Files?`,
+        title: `Delete All ${rt} / ${month.toUpperCase()} Files?`,
         message: messageText,
         icon: 'fa-trash-can',
         iconColor: 'text-rose-600',
@@ -3069,13 +3178,14 @@ async function confirmDeleteAllMonthFiles() {
         delBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting...';
     }
 
-    showToast(`Deleting all ${month.toUpperCase()} files locally and from Google Drive...`, 'info', 5000);
+    showToast(`Deleting all ${rt} / ${month.toUpperCase()} files locally and from Google Drive...`, 'info', 5000);
 
     try {
         const res = await fetch('/api/tax/delete_all', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                report_type: rt,
                 platform: platform,
                 month: month,
                 include_old: true
@@ -3259,7 +3369,7 @@ async function syncAllLocalFilesToDrive() {
         const res = await fetch('/api/tax/sync_to_drive', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ platform: taxActivePlatform, month: taxActiveMonth })
+            body: JSON.stringify({ report_type: taxActiveReportType, platform: taxActivePlatform, month: taxActiveMonth })
         });
         const result = await res.json();
         if (result.success) {
@@ -3320,25 +3430,27 @@ async function cancelBatchSync() {
     }
 }
 
-async function syncSingleFileRow(platform, month, filename, btn) {
+async function syncSingleFileRow(platform, month, filename, btn, reportType = taxActiveReportType) {
     if (!btn) return;
+    const rt = reportType || taxActiveReportType;
     const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xs text-blue-600"></i>';
 
-    showToast(`Syncing "${filename}" to Google Drive...`, 'info', 3000);
+    showToast(`Syncing "${filename}" (${rt}) to Google Drive...`, 'info', 3000);
 
     try {
         const res = await fetch('/api/tax/sync_file', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ platform, month, filename, is_old: false })
+            body: JSON.stringify({ report_type: rt, platform, month, filename, is_old: false })
         });
         const result = await res.json();
         if (result.success) {
             showToast(`✅ "${filename}" synced to Google Drive!`, 'success');
             // Update in-memory state so it immediately turns green
-            const mData = taxAllData.platforms?.[platform]?.months?.[month];
+            const platsMap = getTaxPlatformsMap(rt);
+            const mData = platsMap?.[platform]?.months?.[month];
             if (mData && mData.files) {
                 const fObj = mData.files.find(f => f.filename === filename);
                 if (fObj) {
@@ -3435,6 +3547,7 @@ async function startBatchSyncToDrive() {
         return;
     }
 
+    const reportType = taxActiveReportType;
     const platform = taxActivePlatform;
     const month = taxActiveMonth;
     if (!platform || !month) return;
@@ -3448,7 +3561,7 @@ async function startBatchSyncToDrive() {
         const res = await fetch('/api/tax/start_sync', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ platform, month })
+            body: JSON.stringify({ report_type: reportType, platform, month })
         });
         const data = await res.json();
 
