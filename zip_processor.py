@@ -1,5 +1,6 @@
 import os
 import re
+import copy
 import json
 import shutil
 import zipfile
@@ -7,8 +8,9 @@ import tempfile
 import time
 import base64
 import threading
+import concurrent.futures
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 ZIP_STORAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'zip_storage')
@@ -17,6 +19,50 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tax_conf
 VALID_PLATFORMS = ['AJIO', 'MYNTRA', 'FLIPKART']
 ZIP_EXPIRY_HOURS = float(os.environ.get('ZIP_EXPIRY_HOURS', 9.0))
 _last_cleanup_timestamp = 0.0
+_registry_lock = threading.RLock()
+_drive_boot_synced = False
+
+
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
+def _utc_iso(dt=None):
+    target = dt or _utc_now()
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    return target.isoformat().replace('+00:00', 'Z')
+
+
+def _parse_iso_to_ts(iso_str):
+    if not iso_str:
+        return None
+    try:
+        s = str(iso_str).strip()
+        if s.endswith('Z'):
+            s = s[:-1] + '+00:00'
+        dt = datetime.fromisoformat(s)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _normalize_registry_shape(data):
+    if not isinstance(data, dict):
+        data = {}
+    if 'platforms' not in data or not isinstance(data['platforms'], dict):
+        data['platforms'] = {}
+    for p in VALID_PLATFORMS:
+        if p not in data['platforms'] or not isinstance(data['platforms'][p], dict):
+            data['platforms'][p] = {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}}
+        else:
+            data['platforms'][p].setdefault('parties', {})
+            data['platforms'][p].setdefault('stats', {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0})
+    return data
+
+
+def _registry_has_parties(data):
+    return any(bool(data.get('platforms', {}).get(p, {}).get('parties')) for p in VALID_PLATFORMS)
 
 def get_drive_config():
     """
@@ -98,26 +144,32 @@ def sync_registry_to_drive(registry_data):
 
 def restore_registry_from_drive():
     """
-    Restores the ZIP registry from Google Drive when server wakes up from sleep
+    Restores the ZIP registry from Google Drive when server wakes up from sleep.
+    Also rebuilds from live Drive folders via GAS if registry.json was stale or missing.
     """
+    global _drive_boot_synced
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
-    try:
-        payload = {
-            'action': 'zip_get_registry',
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=25)
-        resp_data = res.json()
-        if resp_data.get('success') and resp_data.get('registry'):
-            reg = resp_data['registry']
-            if isinstance(reg, dict) and 'platforms' in reg:
-                # Save locally so subsequent calls are fast
-                save_registry(reg, sync_to_drive=False)
-                return reg
-    except Exception as e:
-        print(f"Note: Could not restore registry from Drive: {e}")
+    payload = {
+        'action': 'zip_get_registry',
+        'root_folder_id': cfg.get('folder_id')
+    }
+    for attempt in range(2):
+        try:
+            res = requests.post(cfg['gas_url'], json=payload, timeout=45)
+            resp_data = res.json()
+            if resp_data.get('success'):
+                _drive_boot_synced = True
+                reg = resp_data.get('registry')
+                if isinstance(reg, dict) and 'platforms' in reg:
+                    reg = _normalize_registry_shape(reg)
+                    if _registry_has_parties(reg):
+                        save_registry(reg, sync_to_drive=False)
+                    return reg
+                return None
+        except Exception as e:
+            print(f"Note: Could not restore registry from Drive (attempt {attempt + 1}): {e}")
     return None
 
 def download_file_from_drive(platform, party_code, category, filename, save_path):
@@ -224,27 +276,42 @@ def trigger_drive_zip_cleanup():
 
 def background_sync_to_drive(files_to_sync, registry_snapshot):
     """
-    Uploads files and updated registry to Google Drive asynchronously
-    so user UI remains ultra-fast without delay!
+    Persists registry immediately and uploads files concurrently to Google Drive
+    so data survives server sleep even if a large batch is interrupted.
     """
+    snapshot = copy.deepcopy(registry_snapshot)
+    items = list(files_to_sync)
+
+    def _upload_one(item):
+        return sync_upload_file_to_drive(
+            platform=item['platform'],
+            party_code=item['party_code'],
+            category=item['category'],
+            filename=item['filename'],
+            local_path=item['path']
+        )
+
     def _worker():
-        for item in files_to_sync:
-            sync_upload_file_to_drive(
-                platform=item['platform'],
-                party_code=item['party_code'],
-                category=item['category'],
-                filename=item['filename'],
-                local_path=item['path']
-            )
-        sync_registry_to_drive(registry_snapshot)
+        # Save registry metadata immediately so Drive stays in sync even before uploads finish
+        sync_registry_to_drive(snapshot)
+        if items:
+            workers = min(5, len(items))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_upload_one, items))
+        # Re-read latest local registry so concurrent ZIP uploads don't overwrite each other
+        latest = load_registry(auto_restore=False)
+        sync_registry_to_drive(latest)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
+
 
 def sync_all_from_drive():
     """
     Forces a fresh sync of the ZIP registry from Google Drive
     """
+    global _drive_boot_synced
+    _drive_boot_synced = False
     restored = restore_registry_from_drive()
     if restored:
         return {'success': True, 'message': 'Successfully synced ZIP registry from Google Drive', 'data': get_all_zip_status()}
@@ -264,10 +331,10 @@ def init_zip_storage():
     os.makedirs(ZIP_STORAGE_DIR, exist_ok=True)
     for p in VALID_PLATFORMS:
         os.makedirs(os.path.join(ZIP_STORAGE_DIR, p), exist_ok=True)
-    
+
     if not os.path.exists(REGISTRY_FILE):
         initial = {
-            'last_updated': datetime.now().isoformat(),
+            'last_updated': _utc_iso(),
             'platforms': {
                 'AJIO': {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}},
                 'MYNTRA': {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}},
@@ -277,43 +344,66 @@ def init_zip_storage():
         with open(REGISTRY_FILE, 'w', encoding='utf-8') as f:
             json.dump(initial, f, indent=2)
 
-def load_registry(auto_restore=True):
-    init_zip_storage()
-    try:
-        with open(REGISTRY_FILE, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-            if 'platforms' not in data:
-                data['platforms'] = {}
-            for p in VALID_PLATFORMS:
-                if p not in data['platforms']:
-                    data['platforms'][p] = {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}}
-            
-            # If local registry has 0 parties (e.g. server restarted or woke from sleep)
-            has_parties = any(bool(data['platforms'][p].get('parties')) for p in VALID_PLATFORMS)
-            if not has_parties and auto_restore:
-                restored = restore_registry_from_drive()
-                if restored:
-                    return restored
 
-            return data
-    except Exception as e:
-        print(f"Error loading registry: {e}")
+def _merge_drive_registry_into_local(local_data, drive_data):
+    changed = False
+    for p in VALID_PLATFORMS:
+        local_parties = local_data['platforms'][p]['parties']
+        drive_parties = drive_data.get('platforms', {}).get(p, {}).get('parties', {})
+        for pcode, d_entry in drive_parties.items():
+            if pcode not in local_parties:
+                local_parties[pcode] = d_entry
+                changed = True
+            else:
+                l_entry = local_parties[pcode]
+                for slot in ('order_file', 'od_file', 'pr_file', 'two_more_invoice', 'details_file', 'summary_file'):
+                    if not l_entry.get(slot) and d_entry.get(slot):
+                        l_entry[slot] = d_entry[slot]
+                        changed = True
+                if not l_entry.get('party_name') and d_entry.get('party_name'):
+                    l_entry['party_name'] = d_entry['party_name']
+                    changed = True
+    return changed
+
+
+def load_registry(auto_restore=True):
+    global _drive_boot_synced
+    with _registry_lock:
+        init_zip_storage()
+        data = None
+        try:
+            with open(REGISTRY_FILE, 'r', encoding='utf-8') as f:
+                data = _normalize_registry_shape(json.load(f))
+        except Exception as e:
+            print(f"Error loading registry: {e}")
+            data = _normalize_registry_shape({})
+
         if auto_restore:
-            restored = restore_registry_from_drive()
-            if restored:
-                return restored
-        return {
-            'last_updated': datetime.now().isoformat(),
-            'platforms': {p: {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}} for p in VALID_PLATFORMS}
-        }
+            if not _registry_has_parties(data):
+                restored = restore_registry_from_drive()
+                if restored and _registry_has_parties(restored):
+                    return restored
+            elif not _drive_boot_synced:
+                # Re-sync once per process boot without clobbering newer local uploads
+                local_copy = copy.deepcopy(data)
+                restored = restore_registry_from_drive()
+                if restored and _registry_has_parties(restored):
+                    if _merge_drive_registry_into_local(local_copy, restored):
+                        save_registry(local_copy, sync_to_drive=False)
+                    else:
+                        save_registry(local_copy, sync_to_drive=False)
+                    return local_copy
+        return data
+
 
 def save_registry(registry_data, sync_to_drive=False):
-    init_zip_storage()
-    registry_data['last_updated'] = datetime.now().isoformat()
-    temp_file = REGISTRY_FILE + '.tmp'
-    with open(temp_file, 'w', encoding='utf-8') as f:
-        json.dump(registry_data, f, indent=2)
-    shutil.move(temp_file, REGISTRY_FILE)
+    with _registry_lock:
+        init_zip_storage()
+        registry_data['last_updated'] = _utc_iso()
+        temp_file = REGISTRY_FILE + '.tmp'
+        with open(temp_file, 'w', encoding='utf-8') as f:
+            json.dump(registry_data, f, indent=2)
+        shutil.move(temp_file, REGISTRY_FILE)
     if sync_to_drive:
         sync_registry_to_drive(registry_data)
 
@@ -446,10 +536,10 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
         os.makedirs(details_dir, exist_ok=True)
         os.makedirs(summary_dir, exist_ok=True)
 
-        now = datetime.now()
-        now_iso = now.isoformat()
-        expires_dt = now + timedelta(hours=ZIP_EXPIRY_HOURS)
-        expires_iso = expires_dt.isoformat()
+        now_dt = _utc_now()
+        now_iso = _utc_iso(now_dt)
+        expires_dt = now_dt + timedelta(hours=ZIP_EXPIRY_HOURS)
+        expires_iso = _utc_iso(expires_dt)
 
         if party_code not in p_data['parties']:
             p_data['parties'][party_code] = {
@@ -482,7 +572,7 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
             file_meta = {
                 'filename': ord_fname,
                 'size': os.path.getsize(ord_dst),
-                'saved_at': datetime.now().isoformat(),
+                'saved_at': _utc_iso(),
                 'source_zip': original_zip_name,
                 'type': 'OD'
             }
@@ -508,7 +598,7 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
             party_entry['two_more_invoice'] = {
                 'filename': tm_fname,
                 'size': os.path.getsize(tm_dst),
-                'saved_at': datetime.now().isoformat(),
+                'saved_at': _utc_iso(),
                 'source_zip': original_zip_name
             }
             two_more_count += 1
@@ -531,8 +621,8 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
         parties_updated.append(party_code)
 
     p_data['stats']['order_zips'] = p_data['stats'].get('order_zips', 0) + 1
-    p_data['last_uploaded_at'] = datetime.now().isoformat()
-    p_data['expires_at'] = (datetime.now() + timedelta(hours=ZIP_EXPIRY_HOURS)).isoformat()
+    p_data['last_uploaded_at'] = _utc_iso()
+    p_data['expires_at'] = _utc_iso(_utc_now() + timedelta(hours=ZIP_EXPIRY_HOURS))
     save_registry(registry)
     if files_to_sync:
         background_sync_to_drive(files_to_sync, registry)
@@ -597,10 +687,10 @@ def process_details_or_summary_zip(platform, zip_type, extract_dir, original_zip
             target_dst = os.path.join(target_subfolder, fname)
             shutil.copy2(file_path, target_dst)
             
-            now = datetime.now()
-            now_iso = now.isoformat()
-            expires_dt = now + timedelta(hours=ZIP_EXPIRY_HOURS)
-            expires_iso = expires_dt.isoformat()
+            now_dt = _utc_now()
+            now_iso = _utc_iso(now_dt)
+            expires_dt = now_dt + timedelta(hours=ZIP_EXPIRY_HOURS)
+            expires_iso = _utc_iso(expires_dt)
 
             if party_code not in p_data['parties']:
                 p_data['parties'][party_code] = {
@@ -624,7 +714,7 @@ def process_details_or_summary_zip(platform, zip_type, extract_dir, original_zip
             file_meta = {
                 'filename': fname,
                 'size': os.path.getsize(target_dst),
-                'saved_at': datetime.now().isoformat(),
+                'saved_at': _utc_iso(),
                 'source_zip': original_zip_name
             }
 
@@ -654,8 +744,8 @@ def process_details_or_summary_zip(platform, zip_type, extract_dir, original_zip
 
     stat_key = f"{zip_type}_zips"
     p_data['stats'][stat_key] = p_data['stats'].get(stat_key, 0) + 1
-    p_data['last_uploaded_at'] = datetime.now().isoformat()
-    p_data['expires_at'] = (datetime.now() + timedelta(hours=ZIP_EXPIRY_HOURS)).isoformat()
+    p_data['last_uploaded_at'] = _utc_iso()
+    p_data['expires_at'] = _utc_iso(_utc_now() + timedelta(hours=ZIP_EXPIRY_HOURS))
     save_registry(registry)
     if files_to_sync:
         background_sync_to_drive(files_to_sync, registry)
@@ -1058,7 +1148,7 @@ def clear_zip_storage_data(platform=None):
                 os.makedirs(p_dir, exist_ok=True)
                 
         registry = {
-            'last_updated': datetime.now().isoformat(),
+            'last_updated': _utc_iso(),
             'platforms': {p: {'parties': {}, 'stats': {'order_zips': 0, 'details_zips': 0, 'summary_zips': 0}} for p in VALID_PLATFORMS}
         }
         save_registry(registry)
@@ -1097,11 +1187,25 @@ def delete_party_zip_data(platform, party_code):
         'drive_response': drive_res
     }
 
+def _dir_has_any_files(dir_path):
+    if not os.path.exists(dir_path):
+        return False
+    for _, _, files in os.walk(dir_path):
+        if any(not f.startswith('.') for f in files):
+            return True
+    return False
+
+
+def _party_entry_has_files(pentry):
+    if not isinstance(pentry, dict):
+        return False
+    return any(bool(pentry.get(k)) for k in ('order_file', 'od_file', 'pr_file', 'two_more_invoice', 'details_file', 'summary_file'))
+
+
 def clean_expired_zip_data(expiry_hours=None, force=False):
     """
-    Cleans up any party folders and registry entries ONLY when full 9 hours have elapsed
-    since upload/update.
-    Protects all data from being deleted on server startup or when waking up from sleep mode.
+    Cleans up expired party folders (> 9 hours) and empty party folders locally and on Google Drive.
+    Protects active data from being deleted on server startup or when waking up from sleep mode.
     """
     global _last_cleanup_timestamp
     now_ts = time.time()
@@ -1114,7 +1218,7 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
         expiry_hours = ZIP_EXPIRY_HOURS
 
     expiry_seconds = float(expiry_hours) * 3600.0
-    now_dt = datetime.now()
+    empty_grace_seconds = 120.0
     removed_parties = []
     freed_bytes = 0
 
@@ -1122,7 +1226,7 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
     registry = load_registry()
     modified = False
 
-    # 1. Clean expired parties from registry and on-disk platform directories
+    # 1. Clean expired or empty parties from registry and on-disk platform directories
     for platform in VALID_PLATFORMS:
         p_data = registry.get('platforms', {}).get(platform, {})
         parties = p_data.get('parties', {})
@@ -1132,49 +1236,38 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
             party_dir = os.path.join(ZIP_STORAGE_DIR, platform, party_code)
             is_expired = False
             has_timestamp = False
-            
-            # Check explicit expires_at
-            expires_at_str = pentry.get('expires_at')
-            if expires_at_str:
-                has_timestamp = True
-                try:
-                    exp_dt = datetime.fromisoformat(expires_at_str)
-                    if now_dt >= exp_dt:
-                        is_expired = True
-                    else:
-                        # NOT EXPIRED: within 9 hours! Keep strictly intact!
-                        is_expired = False
-                        continue
-                except Exception:
-                    pass
 
-            # Check updated_at or uploaded_at
-            updated_at_str = pentry.get('updated_at') or pentry.get('uploaded_at')
-            if updated_at_str:
+            exp_ts = _parse_iso_to_ts(pentry.get('expires_at'))
+            if exp_ts is not None:
                 has_timestamp = True
-                try:
-                    dt = datetime.fromisoformat(updated_at_str)
-                    elapsed_seconds = (now_dt - dt).total_seconds()
-                    if elapsed_seconds >= expiry_seconds:
+                if now_ts >= exp_ts:
+                    is_expired = True
+            else:
+                upd_ts = _parse_iso_to_ts(pentry.get('updated_at') or pentry.get('uploaded_at'))
+                if upd_ts is not None:
+                    has_timestamp = True
+                    if (now_ts - upd_ts) >= expiry_seconds:
                         is_expired = True
-                    else:
-                        # NOT EXPIRED: within 9 hours! Keep strictly intact!
-                        is_expired = False
-                        continue
-                except Exception:
-                    pass
 
             # Fallback ONLY if no timestamp exists in registry entry
             if not has_timestamp and os.path.exists(party_dir):
                 try:
-                    dir_mtime = os.path.getmtime(party_dir)
-                    if (now_ts - dir_mtime) >= expiry_seconds:
+                    if (now_ts - os.path.getmtime(party_dir)) >= expiry_seconds:
                         is_expired = True
                 except Exception:
                     pass
 
             if is_expired:
                 parties_to_delete.add(party_code)
+            elif os.path.exists(party_dir) and not _dir_has_any_files(party_dir):
+                # Remove empty local party folder after grace period (preserves Drive metadata if present)
+                try:
+                    if (now_ts - os.path.getmtime(party_dir)) >= empty_grace_seconds:
+                        safe_rmtree(party_dir)
+                        if not _party_entry_has_files(pentry):
+                            parties_to_delete.add(party_code)
+                except Exception:
+                    pass
 
         # For orphaned folders on disk not present in registry:
         platform_dir = os.path.join(ZIP_STORAGE_DIR, platform)
@@ -1185,20 +1278,25 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
                         continue
                     entry_path = os.path.join(platform_dir, entry_name)
                     if os.path.isdir(entry_path):
-                        plat_up_str = p_data.get('last_uploaded_at') or p_data.get('expires_at')
-                        if plat_up_str:
-                            try:
-                                dt = datetime.fromisoformat(plat_up_str)
-                                if (now_dt - dt).total_seconds() < expiry_seconds:
-                                    continue
-                            except Exception:
-                                pass
-                        if (now_ts - os.path.getmtime(entry_path)) >= expiry_seconds:
+                        try:
+                            dir_age = now_ts - os.path.getmtime(entry_path)
+                        except Exception:
+                            dir_age = 0
+                        if not _dir_has_any_files(entry_path) and dir_age >= empty_grace_seconds:
+                            parties_to_delete.add(entry_name)
+                            continue
+                        plat_exp_ts = _parse_iso_to_ts(p_data.get('expires_at'))
+                        plat_up_ts = _parse_iso_to_ts(p_data.get('last_uploaded_at'))
+                        if plat_exp_ts is not None and now_ts < plat_exp_ts:
+                            continue
+                        if plat_up_ts is not None and (now_ts - plat_up_ts) < expiry_seconds:
+                            continue
+                        if dir_age >= expiry_seconds:
                             parties_to_delete.add(entry_name)
             except Exception:
                 pass
 
-        # Perform deletion of truly expired parties (> 9 hours)
+        # Perform deletion of truly expired / empty parties
         for pcode in parties_to_delete:
             party_dir = os.path.join(ZIP_STORAGE_DIR, platform, pcode)
             if os.path.exists(party_dir):

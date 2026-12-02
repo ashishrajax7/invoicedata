@@ -15,9 +15,12 @@ import zipfile
 from datetime import datetime
 import openpyxl
 import csv
+import io
 import base64
 import requests
 import threading
+from html.parser import HTMLParser
+import xml.etree.ElementTree as ET
 
 # Optional Google Drive API imports
 try:
@@ -509,22 +512,212 @@ def reload_gdrive_connection():
 # Excel Parser & Party Code Extractor
 # -------------------------------------------------------------------------
 
-def extract_party_code(excel_path, platform):
-    """
-    Inspects row 2 (and early data rows) of the Excel file:
-    1. Checks Column G ('EE Invoice No'):
-       - Standard pattern: (MY|AJ|FK)27S<PartyCode>-...
-    2. Fallback: Checks Column A ('Company Name'):
-       - Non-standard series (e.g. CGJ12627-295, MY27SY02-12, AJ27SJ22-10, AJ27SJ02-336):
-         Extracts leading digits/alphanumerics before '-' (e.g. '198', 'MY2', 'AJ22', 'AJ2').
-    """
-    platform = normalize_platform(platform)
-    party_code = None
+class _HTMLTableRowExtractor(HTMLParser):
+    """Lightweight stdlib HTML table parser for .xls files exported as HTML."""
+    def __init__(self, max_rows=200):
+        super().__init__()
+        self.max_rows = max_rows
+        self.rows = []
+        self._in_row = False
+        self._in_cell = False
+        self._current_row = []
+        self._current_cell = []
 
-    rows = []
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t == 'tr' and len(self.rows) < self.max_rows:
+            self._in_row = True
+            self._current_row = []
+        elif t in ('td', 'th') and self._in_row:
+            self._in_cell = True
+            self._current_cell = []
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ('td', 'th') and self._in_cell:
+            self._in_cell = False
+            self._current_row.append(''.join(self._current_cell).strip())
+        elif t == 'tr' and self._in_row:
+            self._in_row = False
+            if self._current_row:
+                self.rows.append(self._current_row)
+
+    def handle_data(self, data):
+        if self._in_cell:
+            self._current_cell.append(data)
+
+
+def _row_has_data(row):
+    return bool(row) and any(c is not None and str(c).strip() != '' for c in row)
+
+
+def _ordered_sheet_indices(sheet_names):
+    priority = [i for i, s in enumerate(sheet_names) if 'TAX' in s.upper() or 'REPORT' in s.upper()]
+    rest = [i for i in range(len(sheet_names)) if i not in priority]
+    return priority + rest
+
+
+def _read_xls_rows(excel_path, max_rows=200):
+    try:
+        import xlrd
+        wb = xlrd.open_workbook(excel_path, ignore_workbook_corruption=True)
+        sheet_names = wb.sheet_names()
+        best_rows = []
+        for idx in _ordered_sheet_indices(sheet_names):
+            sheet = wb.sheet_by_index(idx)
+            candidate = [
+                [sheet.cell_value(r, c) for c in range(sheet.ncols)]
+                for r in range(min(max_rows, sheet.nrows))
+            ]
+            non_empty = sum(1 for r in candidate if _row_has_data(r))
+            if non_empty > 1:
+                return candidate
+            if non_empty > 0 and not best_rows:
+                best_rows = candidate
+        return best_rows
+    except Exception as e:
+        print(f"Error inspecting XLS with xlrd: {e}")
+        return []
+
+
+def _read_xlsx_rows(excel_path, max_rows=200):
     wb = None
+    fh = None
+    try:
+        fh = open(excel_path, 'rb')
+        wb = openpyxl.load_workbook(fh, read_only=True, data_only=True)
+        sheet_names = wb.sheetnames
+        if not sheet_names:
+            return []
+        best_rows = []
+        for idx in _ordered_sheet_indices(sheet_names):
+            ws = wb[sheet_names[idx]]
+            try:
+                ws.reset_dimensions()
+            except Exception:
+                pass
+            candidate = []
+            for r_idx, r in enumerate(ws.iter_rows(values_only=True)):
+                if r_idx >= max_rows:
+                    break
+                candidate.append(list(r))
+            non_empty = sum(1 for r in candidate if _row_has_data(r))
+            if non_empty > 1:
+                return candidate
+            if non_empty > 0 and not best_rows:
+                best_rows = candidate
+        return best_rows
+    except Exception as e:
+        print(f"Error inspecting Excel with openpyxl: {e}")
+        return []
+    finally:
+        if wb:
+            try:
+                wb.close()
+            except Exception:
+                pass
+        if fh:
+            try:
+                fh.close()
+            except Exception:
+                pass
 
-    # Check binary signature
+
+def _read_html_table_rows(text, max_rows=200):
+    parser = _HTMLTableRowExtractor(max_rows=max_rows)
+    try:
+        parser.feed(text)
+        parser.close()
+    except Exception:
+        pass
+    return parser.rows
+
+
+def _read_xml_spreadsheet_rows(text, max_rows=200):
+    rows = []
+    try:
+        root = ET.fromstring(text)
+        for elem in root.iter():
+            tag = elem.tag.split('}')[-1].lower()
+            if tag == 'row':
+                row_vals = []
+                for cell in elem:
+                    if cell.tag.split('}')[-1].lower() == 'cell':
+                        val = ''.join(cell.itertext()).strip()
+                        row_vals.append(val)
+                if row_vals:
+                    rows.append(row_vals)
+                    if len(rows) >= max_rows:
+                        break
+    except Exception:
+        return []
+    return rows
+
+
+def _detect_csv_delimiter(sample_text):
+    for line in sample_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        counts = {d: stripped.count(d) for d in (',', '\t', ';', '|')}
+        best_delim, best_count = max(counts.items(), key=lambda x: x[1])
+        if best_count > 0:
+            return best_delim
+        break
+    return ','
+
+
+def _read_text_rows(excel_path, max_rows=200):
+    try:
+        with open(excel_path, 'rb') as f:
+            head = f.read(4096)
+    except Exception:
+        return []
+
+    if head.startswith((b'\xff\xfe', b'\xfe\xff')) or b'\x00' in head[:256]:
+        encodings = ['utf-16', 'utf-8-sig', 'utf-8', 'cp1252', 'latin-1']
+    else:
+        encodings = ['utf-8-sig', 'utf-8', 'cp1252', 'latin-1']
+
+    for enc in encodings:
+        try:
+            with open(excel_path, 'r', encoding=enc, errors='replace') as f:
+                sample = f.read(8192)
+                if not sample or not sample.strip():
+                    continue
+                sample_lower = sample.lstrip().lower()
+                if sample_lower.startswith(('<html', '<!doctype', '<table')) or '<table' in sample_lower[:1024]:
+                    f.seek(0)
+                    html_rows = _read_html_table_rows(f.read(), max_rows=max_rows)
+                    if html_rows:
+                        return html_rows
+                if sample_lower.startswith('<?xml') or '<workbook' in sample_lower[:1024]:
+                    f.seek(0)
+                    xml_rows = _read_xml_spreadsheet_rows(f.read(), max_rows=max_rows)
+                    if xml_rows:
+                        return xml_rows
+
+                f.seek(0)
+                delimiter = _detect_csv_delimiter(sample)
+                reader = csv.reader(f, delimiter=delimiter)
+                rows = []
+                for idx, r in enumerate(reader):
+                    if idx >= max_rows:
+                        break
+                    rows.append(r)
+                if rows:
+                    return rows
+        except Exception:
+            continue
+    return []
+
+
+def _read_tax_report_rows(excel_path, max_rows=200):
+    """
+    Reads leading rows from a tax report using magic-byte detection with
+    graceful fallbacks for mismatched extensions (e.g. .xls saved as .csv,
+    HTML/XML saved as .xls, or .xlsx saved as .xls).
+    """
     is_ole2_xls = False
     is_zip_xlsx = False
     try:
@@ -537,125 +730,168 @@ def extract_party_code(excel_path, platform):
     except Exception:
         pass
 
-    if is_ole2_xls or excel_path.lower().endswith('.xls'):
-        try:
-            import xlrd
-            wb = xlrd.open_workbook(excel_path, ignore_workbook_corruption=True)
-            sheet = wb.sheet_by_index(0)
-            for r in range(min(60, sheet.nrows)):
-                row_vals = [sheet.cell_value(r, c) for c in range(sheet.ncols)]
-                rows.append(row_vals)
-        except Exception as e:
-            print(f"Error inspecting XLS with xlrd: {e}")
-    elif is_zip_xlsx or excel_path.lower().endswith('.xlsx'):
-        try:
-            wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
-            sheet_names = wb.sheetnames
-            target_sheet = sheet_names[0]
-            for s in sheet_names:
-                if 'TAX' in s.upper() or 'REPORT' in s.upper():
-                    target_sheet = s
-                    break
-            ws = wb[target_sheet]
-            for idx, r in enumerate(ws.iter_rows(values_only=True)):
-                if idx > 60:
-                    break
-                rows.append(list(r))
-        except Exception as e:
-            print(f"Error inspecting Excel with openpyxl: {e}")
-        finally:
-            if wb:
-                try:
-                    wb.close()
-                except Exception:
-                    pass
+    lower_path = excel_path.lower()
+    if is_ole2_xls:
+        readers = [_read_xls_rows]
+    elif is_zip_xlsx:
+        readers = [_read_xlsx_rows]
+    elif lower_path.endswith('.xls'):
+        readers = [_read_xls_rows, _read_xlsx_rows, _read_text_rows]
+    elif lower_path.endswith('.xlsx'):
+        readers = [_read_xlsx_rows, _read_xls_rows, _read_text_rows]
     else:
-        # Plain text CSV
-        for enc in ['utf-8-sig', 'utf-8', 'latin-1', 'cp1252']:
-            try:
-                with open(excel_path, 'r', encoding=enc, errors='replace') as f:
-                    reader = csv.reader(f)
-                    for idx, r in enumerate(reader):
-                        if idx > 60:
-                            break
-                        rows.append(r)
-                if rows:
-                    break
-            except Exception:
-                continue
+        readers = [_read_text_rows, _read_xls_rows, _read_xlsx_rows]
 
-    # If file has 0 or only 1 row (only headers, no data rows), it has NO DATA
-    if len(rows) <= 1:
-        return 'NO DATA'
+    best_rows = []
+    for reader in readers:
+        rows = reader(excel_path, max_rows=max_rows)
+        non_empty = sum(1 for r in rows if _row_has_data(r))
+        if non_empty > 1:
+            return rows
+        if non_empty > 0 and not best_rows:
+            best_rows = rows
+    return best_rows
 
-    has_data_rows = False
-    for r in rows[1:]:
-        if any(c is not None and str(c).strip() != '' for c in r):
-            has_data_rows = True
+
+def _is_header_row(row):
+    upper_cells = [str(c).strip().upper() for c in row if c is not None and str(c).strip()]
+    if not upper_cells:
+        return False
+    header_keywords = (
+        'COMPANY NAME', 'EE INVOICE', 'INVOICE NO', 'INVOICE NUMBER',
+        'SELLER GST', 'SUBORDER', 'ORDER STATUS', 'MP NAME', 'PARTY NAME'
+    )
+    hits = sum(1 for cell in upper_cells if any(kw in cell for kw in header_keywords))
+    return hits >= 2
+
+
+def _find_header_and_columns(rows):
+    """
+    Locates the header row within the first 15 rows and resolves the
+    invoice-number column (default 7 / G) and company-name column (default 1 / A).
+    Returns (data_start_idx, g_col_idx, a_col_idx).
+    """
+    g_col_idx = 7
+    a_col_idx = 1
+
+    header_idx = None
+    for idx, row in enumerate(rows[:15]):
+        if _is_header_row(row):
+            header_idx = idx
             break
 
-    if not has_data_rows:
-        return 'NO DATA'
+    if header_idx is None:
+        return 0, g_col_idx, a_col_idx
 
-    # Scan rows
-    header_row = None
-    g_col_idx = 7  # 1-indexed default (column G)
-    a_col_idx = 1  # 1-indexed default (column A)
-
-    for row_idx, row in enumerate(rows, start=1):
-        if row_idx == 1:
-            header_row = [str(c).strip() if c is not None else '' for c in row]
-            # Try finding Column G & A by header names
-            for idx, col_val in enumerate(header_row):
-                col_str = str(col_val).upper()
-                if 'EE INVOICE' in col_str or 'INVOICE NO' in col_str or 'INV NO' in col_str:
-                    g_col_idx = idx + 1
-                elif 'COMPANY' in col_str or 'PARTY NAME' in col_str or col_str == 'PARTY':
-                    a_col_idx = idx + 1
+    header_cells = [str(c).strip() if c is not None else '' for c in rows[header_idx]]
+    g_prio = 0
+    a_prio = 0
+    for idx, col_val in enumerate(header_cells):
+        col_str = col_val.upper()
+        if not col_str:
             continue
 
-        if not row:
+        if 'EE INVOICE' in col_str and g_prio < 3:
+            g_col_idx = idx + 1
+            g_prio = 3
+        elif ('INVOICE NO' in col_str or 'INVOICE NUMBER' in col_str or 'INV NO' in col_str) and g_prio < 2:
+            if not any(excl in col_str for excl in ('STATUS', 'DATE', 'AMOUNT', 'ERP')):
+                g_col_idx = idx + 1
+                g_prio = 2
+
+        if ('COMPANY NAME' in col_str or 'PARTY CODE' in col_str or 'VENDOR CODE' in col_str) and a_prio < 3:
+            a_col_idx = idx + 1
+            a_prio = 3
+        elif ('COMPANY' in col_str or 'PARTY NAME' in col_str or col_str == 'PARTY' or 'SELLER NAME' in col_str or 'VENDOR NAME' in col_str) and a_prio < 2:
+            a_col_idx = idx + 1
+            a_prio = 2
+
+    return header_idx + 1, g_col_idx, a_col_idx
+
+
+def _extract_code_from_company(val_a):
+    if not val_a:
+        return None
+    m_comp = re.search(r'^([A-Za-z0-9]+)\s*[-_.]', val_a)
+    if m_comp:
+        return m_comp.group(1).strip()
+    m_space = re.search(r'^(\d+)\s+[A-Za-z]', val_a)
+    if m_space:
+        return m_space.group(1).strip()
+    return None
+
+
+def extract_party_code(excel_path, platform):
+    """
+    Inspects early data rows of the tax report file:
+    1. Checks Column G ('EE Invoice No'):
+       - Standard pattern: (MY|AJ|FK)<digits>S<PartyCode>-...
+    2. Fallback: Checks Column A ('Company Name'):
+       - Non-standard series (e.g. CGJ12627-295, MY27SY02-12, AJ27SJ22-10, 171.deklook):
+         Extracts leading digits/alphanumerics before '-', '_', or '.'.
+    """
+    platform = normalize_platform(platform)
+    party_code = None
+
+    rows = _read_tax_report_rows(excel_path, max_rows=200)
+    if not rows:
+        return 'NO DATA'
+
+    data_start_idx, g_col_idx, a_col_idx = _find_header_and_columns(rows)
+    data_rows = rows[data_start_idx:]
+
+    if not any(_row_has_data(r) for r in data_rows):
+        return 'NO DATA'
+
+    inv_pattern = re.compile(r'(?:MY|AJ|FK)\d*S([A-Za-z0-9]+)-', re.IGNORECASE)
+
+    for row in data_rows:
+        if not _row_has_data(row):
             continue
 
         # Read Column G and Column A cell values
         val_g = str(row[g_col_idx - 1]).strip() if (len(row) >= g_col_idx and row[g_col_idx - 1] is not None) else ''
         val_a = str(row[a_col_idx - 1]).strip() if (len(row) >= a_col_idx and row[a_col_idx - 1] is not None) else ''
 
-        if not val_g and not val_a:
-            continue
-
         # Step 1: Check Column G for standard pattern:
         # Examples: MY27S139-6271, AJ27S150-94, FK27S509-575
-        m_std = re.search(r'(?:MY|AJ|FK)\d+S([A-Za-z0-9]+)-', val_g, re.IGNORECASE)
+        m_std = inv_pattern.search(val_g)
         if m_std:
             code_candidate = m_std.group(1).strip()
-            # Check if it's a valid standard numeric party code (like 139, 150, 509)
             if code_candidate.isdigit():
                 party_code = code_candidate
                 break
-            # Or if it's alphanumeric (like Y02, J22, J02) we check Column A for exact name
-            else:
-                if val_a:
-                    m_comp = re.search(r'^([A-Za-z0-9]+)\s*[-_]', val_a)
-                    if m_comp:
-                        party_code = m_comp.group(1).strip()
-                        break
-                party_code = code_candidate
-                break
+            comp_code = _extract_code_from_company(val_a)
+            party_code = comp_code if comp_code else code_candidate
+            break
 
-        # Step 2: If Column G is non-standard (e.g. CGJ12627-295, MY27SY02-12, AJ27SJ22-10):
-        # Check Column A (Company Name)
-        # Examples: '198-Gufrina (Admin)', 'MY2-J Mogal (Admin)', 'AJ22-KOMZ (Admin)', 'AJ2-SOLIXON (Admin)'
-        if val_a:
-            m_comp = re.search(r'^([A-Za-z0-9]+)\s*[-_]', val_a)
-            if m_comp:
-                party_code = m_comp.group(1).strip()
-                break
+        # Step 2: Check Column A (Company Name)
+        # Examples: '198-Gufrina (Admin)', '171.deklook (Admin)', 'MY2-J Mogal (Admin)', 'AJ22-KOMZ (Admin)'
+        comp_code = _extract_code_from_company(val_a)
+        if comp_code:
+            party_code = comp_code
+            break
 
-        # If Column G has any format with '-' (e.g. 150-94)
+        # Step 3: Generic invoice pattern in Column G (e.g. S150-94)
         m_generic = re.search(r'S(\d+)-', val_g, re.IGNORECASE)
         if m_generic:
             party_code = m_generic.group(1).strip()
+            break
+
+        # Step 4: Scan all cells in the row for invoice pattern if columns differed
+        for cell in row:
+            if cell is None:
+                continue
+            m_any = inv_pattern.search(str(cell).strip())
+            if m_any:
+                code_candidate = m_any.group(1).strip()
+                if code_candidate.isdigit():
+                    party_code = code_candidate
+                else:
+                    comp_code = _extract_code_from_company(val_a)
+                    party_code = comp_code if comp_code else code_candidate
+                break
+        if party_code:
             break
 
     # Fallback to filename ONLY if a valid short party code prefix is present (e.g. 198-TaxReport...)
@@ -785,11 +1021,11 @@ def handle_file_save_and_archive(platform, month, target_filename, temp_src_path
 
     # Check for existing file with same party code in this month
     existing_files = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f))]
-    party_pattern = re.compile(rf'{re.escape(party_code)}{suffix}\.(xlsx|xls)$', re.IGNORECASE)
+    party_pattern = re.compile(rf'{re.escape(party_code)}{suffix}\.(xlsx|xls|csv)$', re.IGNORECASE) if (party_code and party_code != 'NO DATA') else None
 
     archived_file = None
     for ef in existing_files:
-        if party_pattern.search(ef):
+        if party_pattern and party_pattern.search(ef):
             # Found existing file for this party -> Move to old/
             os.makedirs(old_dir, exist_ok=True)
             src_existing = os.path.join(month_dir, ef)

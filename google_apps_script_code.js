@@ -242,30 +242,14 @@ function doPost(e) {
       var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
       var regContent = typeof data.registry === 'string' ? data.registry : JSON.stringify(data.registry, null, 2);
 
-      var existingReg = zipStorageFolder.getFilesByName('registry.json');
-      while (existingReg.hasNext()) {
-        existingReg.next().setTrashed(true);
-      }
-
-      var regFile = zipStorageFolder.createFile('registry.json', regContent, 'application/json');
+      var regFile = writeZipRegistryFile(zipStorageFolder, regContent);
       return jsonResponse({ success: true, file_id: regFile.getId() });
     }
 
     if (action === 'zip_get_registry') {
       var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
-      var regFiles = zipStorageFolder.getFilesByName('registry.json');
-      if (!regFiles.hasNext()) {
-        return jsonResponse({ success: true, registry: null, message: 'registry.json not found' });
-      }
-      var regFile = regFiles.next();
-      var content = regFile.getBlob().getDataAsString();
-      var parsed = null;
-      try {
-        parsed = JSON.parse(content);
-      } catch (pe) {
-        parsed = null;
-      }
-      return jsonResponse({ success: true, registry: parsed });
+      var syncedReg = buildAndSyncZipRegistryFromDrive(zipStorageFolder);
+      return jsonResponse({ success: true, registry: syncedReg });
     }
 
     if (action === 'zip_download_file') {
@@ -276,19 +260,26 @@ function doPost(e) {
           file = DriveApp.getFileById(fileId);
         } catch (fe) {}
       }
-      if (!file) {
+      if (!file || file.isTrashed()) {
+        file = null;
         var platform = data.platform || 'AJIO';
         var partyCode = String(data.party_code || '').trim();
         var category = data.category || 'od';
         var filename = data.filename;
 
-        var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
-        var platFolder = getOrCreateFolder(zipStorageFolder, capitalizePlatform(platform));
-        var partyFolder = getOrCreateFolder(platFolder, partyCode);
-        var catFolder = getOrCreateFolder(partyFolder, category);
-        var fIter = catFolder.getFilesByName(filename);
-        if (fIter.hasNext()) {
-          file = fIter.next();
+        var zipStorageFolder = findFolder(rootFolder, 'ZIP_STORAGE', false);
+        var platFolder = zipStorageFolder ? findFolder(zipStorageFolder, platform, true) : null;
+        var partyFolder = platFolder ? findFolder(platFolder, partyCode, false) : null;
+        var catFolder = partyFolder ? findFolder(partyFolder, category, true) : null;
+        if (catFolder) {
+          var fIter = catFolder.getFilesByName(filename);
+          while (fIter.hasNext()) {
+            var candFile = fIter.next();
+            if (!candFile.isTrashed()) {
+              file = candFile;
+              break;
+            }
+          }
         }
       }
 
@@ -398,7 +389,7 @@ function doPost(e) {
     }
 
     if (action === 'cleanup_expired_zip' || action === 'force_cleanup') {
-      var cleanedCount = cleanupExpiredZipFiles();
+      var cleanedCount = cleanupExpiredZipFiles(rootFolder);
       return jsonResponse({ success: true, message: 'Expired zip cleanup completed', deleted_count: cleanedCount });
     }
 
@@ -529,32 +520,315 @@ function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function findFolder(parent, name, caseInsensitive) {
+  if (!parent || !name) return null;
+  if (!caseInsensitive) {
+    var iter = parent.getFoldersByName(name);
+    while (iter.hasNext()) {
+      var f = iter.next();
+      if (!f.isTrashed()) return f;
+    }
+    return null;
+  }
+  var targetUpper = String(name).trim().toUpperCase();
+  var all = parent.getFolders();
+  while (all.hasNext()) {
+    var sub = all.next();
+    if (!sub.isTrashed() && sub.getName().trim().toUpperCase() === targetUpper) {
+      return sub;
+    }
+  }
+  return null;
+}
+
+function writeZipRegistryFile(zipStorageFolder, regContent) {
+  var existingReg = zipStorageFolder.getFilesByName('registry.json');
+  var primary = null;
+  while (existingReg.hasNext()) {
+    var rf = existingReg.next();
+    if (!rf.isTrashed() && !primary) {
+      primary = rf;
+    } else {
+      try { rf.setTrashed(true); } catch (e) {}
+    }
+  }
+  if (primary) {
+    primary.setContent(regContent);
+    return primary;
+  }
+  return zipStorageFolder.createFile('registry.json', regContent, 'application/json');
+}
+
+function createEmptyZipRegistry() {
+  return {
+    last_updated: new Date().toISOString(),
+    platforms: {
+      AJIO: { parties: {}, stats: { order_zips: 0, details_zips: 0, summary_zips: 0 } },
+      MYNTRA: { parties: {}, stats: { order_zips: 0, details_zips: 0, summary_zips: 0 } },
+      FLIPKART: { parties: {}, stats: { order_zips: 0, details_zips: 0, summary_zips: 0 } }
+    }
+  };
+}
+
+function partyHasAnyActiveFiles(partyFolder) {
+  var directFiles = partyFolder.getFiles();
+  while (directFiles.hasNext()) {
+    if (!directFiles.next().isTrashed()) return true;
+  }
+  var subFolders = partyFolder.getFolders();
+  while (subFolders.hasNext()) {
+    var sub = subFolders.next();
+    if (sub.isTrashed()) continue;
+    var subFiles = sub.getFiles();
+    while (subFiles.hasNext()) {
+      if (!subFiles.next().isTrashed()) return true;
+    }
+  }
+  return false;
+}
+
+function isPartyEntryExpired(pEntry, partyFolder, nowMs, nineHoursMs) {
+  if (pEntry) {
+    var expStr = pEntry.expires_at || pEntry.updated_at || pEntry.uploaded_at;
+    if (expStr) {
+      var expMs = new Date(expStr).getTime();
+      if (!isNaN(expMs)) {
+        if (pEntry.expires_at) {
+          return nowMs >= expMs;
+        }
+        return (nowMs - expMs) >= nineHoursMs;
+      }
+    }
+  }
+  try {
+    var created = partyFolder.getDateCreated().getTime();
+    var updated = partyFolder.getLastUpdated().getTime();
+    if ((nowMs - created) >= nineHoursMs && (nowMs - updated) >= nineHoursMs) {
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+/**
+ * Rebuilds/merges registry.json by scanning live ZIP_STORAGE folders on Google Drive.
+ * Guarantees full recovery after server sleep even if registry.json was stale or missing,
+ * and trashes any expired or empty party code folders.
+ */
+function buildAndSyncZipRegistryFromDrive(zipStorageFolder) {
+  var nowMs = new Date().getTime();
+  var NINE_HOURS_MS = 9 * 60 * 60 * 1000;
+  var EMPTY_GRACE_MS = 2 * 60 * 1000;
+  var VALID_PLATS = ['AJIO', 'MYNTRA', 'FLIPKART'];
+
+  var regData = null;
+  var regFiles = zipStorageFolder.getFilesByName('registry.json');
+  while (regFiles.hasNext()) {
+    var rf = regFiles.next();
+    if (!rf.isTrashed()) {
+      try {
+        regData = JSON.parse(rf.getBlob().getDataAsString());
+      } catch (e) {
+        regData = null;
+      }
+      break;
+    }
+  }
+
+  if (!regData || typeof regData !== 'object' || !regData.platforms) {
+    regData = createEmptyZipRegistry();
+  }
+  for (var vi = 0; vi < VALID_PLATS.length; vi++) {
+    var vp = VALID_PLATS[vi];
+    if (!regData.platforms[vp]) {
+      regData.platforms[vp] = { parties: {}, stats: { order_zips: 0, details_zips: 0, summary_zips: 0 } };
+    }
+    if (!regData.platforms[vp].parties) {
+      regData.platforms[vp].parties = {};
+    }
+    if (!regData.platforms[vp].stats) {
+      regData.platforms[vp].stats = { order_zips: 0, details_zips: 0, summary_zips: 0 };
+    }
+  }
+
+  var liveDriveParties = { AJIO: {}, MYNTRA: {}, FLIPKART: {} };
+  var changed = false;
+
+  var platformFolders = zipStorageFolder.getFolders();
+  while (platformFolders.hasNext()) {
+    var pf = platformFolders.next();
+    if (pf.isTrashed()) continue;
+    var pName = pf.getName().trim().toUpperCase();
+    if (VALID_PLATS.indexOf(pName) === -1) continue;
+
+    var partyFolders = pf.getFolders();
+    while (partyFolders.hasNext()) {
+      var partyFolder = partyFolders.next();
+      if (partyFolder.isTrashed()) continue;
+      var pCode = String(partyFolder.getName()).trim();
+      var existingEntry = regData.platforms[pName].parties[pCode] || null;
+
+      // Scan category subfolders for live files
+      var foundFiles = { od: null, pr: null, two_more_invoice: null, details: null, summary: null };
+      var newestFileMs = 0;
+      var totalFilesCount = 0;
+
+      var subFolders = partyFolder.getFolders();
+      while (subFolders.hasNext()) {
+        var sub = subFolders.next();
+        if (sub.isTrashed()) continue;
+        var catKey = sub.getName().trim().toLowerCase();
+        var fIter = sub.getFiles();
+        while (fIter.hasNext()) {
+          var df = fIter.next();
+          if (df.isTrashed()) continue;
+          totalFilesCount++;
+          var fUpdatedMs = df.getLastUpdated().getTime();
+          if (fUpdatedMs > newestFileMs) newestFileMs = fUpdatedMs;
+
+          if (foundFiles.hasOwnProperty(catKey) && !foundFiles[catKey]) {
+            foundFiles[catKey] = {
+              filename: df.getName(),
+              size: df.getSize(),
+              saved_at: new Date(fUpdatedMs).toISOString(),
+              file_id: df.getId()
+            };
+          }
+        }
+      }
+
+      // If party folder has no active files, trash empty folder after grace period
+      if (totalFilesCount === 0) {
+        var pUpdatedMs = 0;
+        try { pUpdatedMs = partyFolder.getLastUpdated().getTime(); } catch (e) {}
+        if (!pUpdatedMs || (nowMs - pUpdatedMs) >= EMPTY_GRACE_MS) {
+          try { partyFolder.setTrashed(true); } catch (e) {}
+        }
+        if (existingEntry) {
+          delete regData.platforms[pName].parties[pCode];
+          changed = true;
+        }
+        continue;
+      }
+
+      // Check 9-hour expiry using registry timestamp or newest file timestamp
+      var expired = false;
+      if (existingEntry && (existingEntry.expires_at || existingEntry.updated_at || existingEntry.uploaded_at)) {
+        expired = isPartyEntryExpired(existingEntry, partyFolder, nowMs, NINE_HOURS_MS);
+      } else if (newestFileMs > 0 && (nowMs - newestFileMs) >= NINE_HOURS_MS) {
+        expired = true;
+      }
+
+      if (expired) {
+        try { partyFolder.setTrashed(true); } catch (e) {}
+        if (existingEntry) {
+          delete regData.platforms[pName].parties[pCode];
+          changed = true;
+        }
+        continue;
+      }
+
+      liveDriveParties[pName][pCode] = true;
+
+      var baseTimeMs = newestFileMs || nowMs;
+      var updatedIso = (existingEntry && existingEntry.updated_at) ? existingEntry.updated_at : new Date(baseTimeMs).toISOString();
+      var uploadedIso = (existingEntry && existingEntry.uploaded_at) ? existingEntry.uploaded_at : updatedIso;
+      var expiresIso = (existingEntry && existingEntry.expires_at) ? existingEntry.expires_at : new Date(baseTimeMs + NINE_HOURS_MS).toISOString();
+
+      var merged = existingEntry ? existingEntry : {
+        party_code: pCode,
+        party_name: '',
+        platform: pName,
+        order_file_type: 'OD',
+        order_file: null,
+        od_file: null,
+        pr_file: null,
+        two_more_invoice: null,
+        details_file: null,
+        summary_file: null,
+        uploaded_at: uploadedIso,
+        updated_at: updatedIso,
+        expires_at: expiresIso,
+        expiry_hours: 9.0
+      };
+
+      if (foundFiles.od) {
+        foundFiles.od.type = 'OD';
+        merged.od_file = foundFiles.od;
+        merged.order_file = foundFiles.od;
+        merged.order_file_type = 'OD';
+      } else if (foundFiles.pr) {
+        foundFiles.pr.type = 'PR';
+        merged.pr_file = foundFiles.pr;
+        if (!merged.od_file) merged.order_file = foundFiles.pr;
+      }
+      if (foundFiles.two_more_invoice) merged.two_more_invoice = foundFiles.two_more_invoice;
+      if (foundFiles.details) merged.details_file = foundFiles.details;
+      if (foundFiles.summary) merged.summary_file = foundFiles.summary;
+
+      if (!existingEntry) changed = true;
+      regData.platforms[pName].parties[pCode] = merged;
+    }
+  }
+
+  // Remove stale registry entries whose folders no longer exist in Drive
+  for (var j = 0; j < VALID_PLATS.length; j++) {
+    var pl = VALID_PLATS[j];
+    var partiesMap = regData.platforms[pl].parties || {};
+    var keys = Object.keys(partiesMap);
+    for (var k = 0; k < keys.length; k++) {
+      var code = keys[k];
+      if (!liveDriveParties[pl][code]) {
+        delete partiesMap[code];
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    regData.last_updated = new Date().toISOString();
+    try {
+      writeZipRegistryFile(zipStorageFolder, JSON.stringify(regData, null, 2));
+    } catch (e) {}
+  }
+
+  return regData;
+}
+
 /**
  * ==============================================================================
  * TIME-DRIVEN TRIGGER: 9-HOUR AUTO-EXPIRY FOR ZIP FILES (RUNS ON GOOGLE CLOUD)
  * ==============================================================================
  * Ultra-fast execution (< 5 seconds):
- * Checks all party folders against registry.json or 9-hour age.
- * Trashes expired party folders in 1 instant operation per party (no deep nested timeouts!).
+ * Checks all party folders against registry.json, 9-hour age, or emptiness.
+ * Trashes expired or empty party code folders (e.g. 101, 509) along with all subfolders.
  */
-function cleanupExpiredZipFiles() {
+function cleanupExpiredZipFiles(optRootFolder) {
   var rootFolderId = '1aFmrWvPx-0QHkIkhieB-a9F2r9Zi8OOu';
-  var rootFolder = DriveApp.getFolderById(rootFolderId);
-  var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
+  var rootFolder = optRootFolder || DriveApp.getFolderById(rootFolderId);
+  var zipStorageFolder = findFolder(rootFolder, 'ZIP_STORAGE', false);
+  if (!zipStorageFolder) {
+    return 0;
+  }
 
   var now = new Date().getTime();
   var NINE_HOURS_MS = 9 * 60 * 60 * 1000; // 9 hours
+  var EMPTY_GRACE_MS = 2 * 60 * 1000;     // 2 minutes grace for active uploads
   var deletedCount = 0;
 
   // 1. Read registry.json on Drive for exact expiry timestamps
   var regData = null;
   var regFile = null;
   var regFiles = zipStorageFolder.getFilesByName('registry.json');
-  if (regFiles.hasNext()) {
-    regFile = regFiles.next();
-    try {
-      regData = JSON.parse(regFile.getBlob().getDataAsString());
-    } catch (e) {}
+  while (regFiles.hasNext()) {
+    var candReg = regFiles.next();
+    if (!candReg.isTrashed()) {
+      regFile = candReg;
+      try {
+        regData = JSON.parse(regFile.getBlob().getDataAsString());
+      } catch (e) {}
+      break;
+    }
   }
 
   // 2. Scan all platform folders
@@ -562,48 +836,51 @@ function cleanupExpiredZipFiles() {
   while (platformFolders.hasNext()) {
     var pf = platformFolders.next();
     if (pf.isTrashed()) continue;
-    var pName = pf.getName().toUpperCase();
+    var pName = pf.getName().trim().toUpperCase();
     var partyFolders = pf.getFolders();
 
     while (partyFolders.hasNext()) {
       var partyFolder = partyFolders.next();
       if (partyFolder.isTrashed()) continue;
       var pCode = partyFolder.getName();
-      var isExpired = false;
+      var pEntry = (regData && regData.platforms && regData.platforms[pName] && regData.platforms[pName].parties)
+        ? regData.platforms[pName].parties[pCode]
+        : null;
 
-      // Priority 1: Check registry.json expires_at
-      if (regData && regData.platforms && regData.platforms[pName] && regData.platforms[pName].parties) {
-        var pEntry = regData.platforms[pName].parties[pCode];
-        if (pEntry) {
-          var expStr = pEntry.expires_at || pEntry.updated_at || pEntry.uploaded_at;
-          if (expStr) {
-            try {
-              var expTime = new Date(expStr).getTime();
-              if (pEntry.expires_at) {
-                if (now >= expTime) isExpired = true;
-              } else {
-                if ((now - expTime) >= NINE_HOURS_MS) isExpired = true;
-              }
-            } catch (dtErr) {}
+      var isExpired = false;
+      var hasFiles = partyHasAnyActiveFiles(partyFolder);
+
+      // Delete party code folder if all files inside it/subfolders were deleted
+      if (!hasFiles) {
+        try {
+          var folderAgeMs = now - partyFolder.getLastUpdated().getTime();
+          if (folderAgeMs >= EMPTY_GRACE_MS) {
+            isExpired = true;
           }
+        } catch (emptyErr) {
+          isExpired = true;
         }
       }
 
-      // Priority 2: Fallback check folder created/updated dates
-      if (!isExpired) {
+      if (!isExpired && pEntry) {
+        isExpired = isPartyEntryExpired(pEntry, partyFolder, now, NINE_HOURS_MS);
+      }
+
+      // Priority 2: Fallback check folder created/updated dates (if no registry entry)
+      if (!isExpired && !pEntry) {
         try {
           var created = partyFolder.getDateCreated().getTime();
           var updated = partyFolder.getLastUpdated().getTime();
-          if ((now - created) >= NINE_HOURS_MS || (now - updated) >= NINE_HOURS_MS) {
+          if ((now - created) >= NINE_HOURS_MS && (now - updated) >= NINE_HOURS_MS) {
             isExpired = true;
           }
         } catch (fErr) {}
       }
 
-      // Fast 1-operation deletion of the entire expired party folder
+      // Trash the entire party code folder (101, 509, etc.) and all its subfolders
       if (isExpired) {
         try {
-          Logger.log('Deleting expired party folder: ' + partyFolder.getName() + ' (' + pName + ')');
+          Logger.log('Deleting expired/empty party folder: ' + partyFolder.getName() + ' (' + pName + ')');
           partyFolder.setTrashed(true);
           deletedCount++;
           if (regData && regData.platforms && regData.platforms[pName] && regData.platforms[pName].parties) {
@@ -619,6 +896,7 @@ function cleanupExpiredZipFiles() {
   // 3. Save cleaned registry.json
   if (deletedCount > 0 && regFile && regData) {
     try {
+      regData.last_updated = new Date().toISOString();
       regFile.setContent(JSON.stringify(regData, null, 2));
     } catch (saveErr) {}
   }
