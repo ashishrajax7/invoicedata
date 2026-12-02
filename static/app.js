@@ -111,11 +111,11 @@ document.addEventListener('DOMContentLoaded', () => {
     setupExcelDropzones();
     setupTaxDropzones();
 
-    // 3. Initialize default month for tax reports
+    // 3. Initialize default month for tax reports (refined to latest month with data once loaded)
     const curTaxMonth = getCurrentMonthCode();
     const tSelFiles = document.getElementById('taxUploadMonthSelectFiles');
     if (tSelFiles) tSelFiles.value = curTaxMonth;
-    taxActiveMonth = curTaxMonth;
+    taxActiveMonth = '';
 
     const taxRenameFormEl = document.getElementById('taxRenameForm');
     if (taxRenameFormEl) {
@@ -129,6 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
     switchUploadSubTab('zip');
     loadData(appData.active_file || '__all__', false);
     loadZipStatus(false);
+    loadTaxReports(false);
     checkAndPollSyncStatus();
 
     window.addEventListener('beforeunload', (e) => {
@@ -289,9 +290,19 @@ function switchTab(tabId) {
     if (panelEl) panelEl.classList.remove('hidden');
 
     if (tabId === 'zipbundles') {
+        taxUploadMonthPinned = false;
         loadZipStatus(false);
     } else if (tabId === 'taxreport') {
+        taxUploadMonthPinned = false;
         loadTaxReports(false);
+    } else if (tabId === 'files' && activeUploadSubTab === 'tax') {
+        if (!taxDataLoaded) {
+            loadTaxReports(false);
+        } else {
+            applyDefaultLatestTaxUploadMonth(false);
+        }
+    } else if (tabId !== 'files') {
+        taxUploadMonthPinned = false;
     }
 
     updateAddBtnLabel();
@@ -380,6 +391,16 @@ function switchUploadSubTab(subTabId) {
             }
         }
     });
+
+    if (activeUploadSubTab === 'tax') {
+        if (!taxDataLoaded) {
+            loadTaxReports(false);
+        } else {
+            applyDefaultLatestTaxUploadMonth(false);
+        }
+    } else {
+        taxUploadMonthPinned = false;
+    }
 }
 window.switchUploadSubTab = switchUploadSubTab;
 
@@ -2289,6 +2310,9 @@ let taxAllData = {
     drive_status: 'Local Storage Only',
     drive_folder_id: ''
 };
+const TAX_CALENDAR_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+let taxDataLoaded = false;
+let taxUploadMonthPinned = false;
 let taxSearchQuery = '';
 let taxSyncFilter = 'ALL'; // 'ALL' | 'SYNCED' | 'UNSYNCED'
 let taxSelectedKeys = new Set();
@@ -2296,6 +2320,66 @@ let taxFileLookupMap = {};
 let taxVisibleKeys = [];
 let taxOldAccordionOpen = false;
 let taxRenameState = { report_type: 'SALE', platform: '', month: '', old_filename: '' };
+
+function sortTaxMonthsChronological(monthsList) {
+    const unique = [];
+    const seen = new Set();
+    (monthsList || []).forEach(m => {
+        const mn = String(m || '').trim().toLowerCase();
+        if (mn && !seen.has(mn)) {
+            seen.add(mn);
+            unique.push(mn);
+        }
+    });
+    if (unique.length <= 1) return unique;
+
+    const valid = unique.filter(m => TAX_CALENDAR_MONTHS.includes(m));
+    const others = unique.filter(m => !TAX_CALENDAR_MONTHS.includes(m)).sort();
+    if (valid.length <= 1) return others.concat(valid);
+
+    const idxs = valid.map(m => TAX_CALENDAR_MONTHS.indexOf(m)).sort((a, b) => a - b);
+    const k = idxs.length;
+    let bestPos = 0;
+    let bestGap = -1;
+    for (let i = 0; i < k; i++) {
+        const nxtIdx = idxs[(i + 1) % k];
+        const gap = (nxtIdx - idxs[i] + 12) % 12;
+        if (gap > bestGap) {
+            bestGap = gap;
+            bestPos = i;
+        }
+    }
+    const orderedValid = [];
+    for (let offset = 0; offset < k; offset++) {
+        orderedValid.push(TAX_CALENDAR_MONTHS[idxs[(bestPos + 1 + offset) % k]]);
+    }
+    return others.concat(orderedValid);
+}
+
+function getLatestTaxMonthWithData(rt = taxUploadReportType, platform = 'ALL') {
+    const months = getValidPlatformMonths(platform, rt);
+    if (months && months.length > 0) {
+        return months[months.length - 1];
+    }
+    if (platform !== 'ALL') {
+        const allPlatsMonths = getValidPlatformMonths('ALL', rt);
+        if (allPlatsMonths && allPlatsMonths.length > 0) {
+            return allPlatsMonths[allPlatsMonths.length - 1];
+        }
+    }
+    return '';
+}
+
+function applyDefaultLatestTaxUploadMonth(forceReset = false) {
+    if (taxUploadMonthPinned && !forceReset) return;
+    const selFiles = document.getElementById('taxUploadMonthSelectFiles');
+    if (!selFiles) return;
+    const latestWithData = getLatestTaxMonthWithData(taxUploadReportType, 'ALL');
+    const targetMonth = latestWithData || getCurrentMonthCode();
+    if (targetMonth) {
+        selFiles.value = targetMonth;
+    }
+}
 
 function getTaxPlatformsMap(rt = taxActiveReportType) {
     const typeKey = (rt || 'SALE').toUpperCase();
@@ -2327,25 +2411,27 @@ function switchTaxUploadReportType(rt) {
     const normalized = (rt || 'SALE').toUpperCase() === 'RETURN' ? 'RETURN' : 'SALE';
     taxUploadReportType = normalized;
     taxActiveReportType = normalized;
+    taxUploadMonthPinned = false;
     renderTaxUploadReportTypeButtons();
     renderTaxReportTypeTabs();
+    applyDefaultLatestTaxUploadMonth(false);
 }
 
 function switchTaxReportType(rt) {
     const normalized = (rt || 'SALE').toUpperCase() === 'RETURN' ? 'RETURN' : 'SALE';
     taxActiveReportType = normalized;
     taxUploadReportType = normalized;
+    taxUploadMonthPinned = false;
     taxSelectedKeys.clear();
     const validMonths = getValidPlatformMonths(taxActivePlatform);
     if (validMonths.length > 0) {
         if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
-            taxActiveMonth = validMonths[0];
+            taxActiveMonth = validMonths[validMonths.length - 1];
         }
     } else {
         taxActiveMonth = '';
     }
-    const selFiles = document.getElementById('taxUploadMonthSelectFiles');
-    if (selFiles && taxActiveMonth) selFiles.value = taxActiveMonth;
+    applyDefaultLatestTaxUploadMonth(true);
 
     renderTaxUploadReportTypeButtons();
     renderTaxReportTypeTabs();
@@ -2435,6 +2521,7 @@ function setupTaxDropzones() {
 function syncTaxMonthSelection(monthVal) {
     if (!monthVal) return;
     const val = monthVal.toLowerCase();
+    taxUploadMonthPinned = true;
     const selFiles = document.getElementById('taxUploadMonthSelectFiles');
     if (selFiles && selFiles.value !== val) selFiles.value = val;
     taxActiveMonth = val;
@@ -2454,21 +2541,21 @@ async function loadTaxReports(showToastMsg = true) {
         }
 
         taxAllData = result.data || { report_types: {}, platforms: {}, gdrive_status: {} };
+        taxDataLoaded = true;
         const gStatus = taxAllData.gdrive_status || {};
         updateTaxDriveBadge(gStatus.message, gStatus.connected);
 
-        // Ensure active month is selected properly
+        // Ensure active month defaults to latest month that has data
         const validMonths = getValidPlatformMonths(taxActivePlatform);
         if (validMonths.length > 0) {
             if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
-                taxActiveMonth = validMonths[0];
+                taxActiveMonth = validMonths[validMonths.length - 1];
             }
         } else {
             taxActiveMonth = '';
         }
 
-        const selFiles = document.getElementById('taxUploadMonthSelectFiles');
-        if (selFiles && taxActiveMonth) selFiles.value = taxActiveMonth;
+        applyDefaultLatestTaxUploadMonth(false);
 
         renderTaxReportTypeTabs();
         renderTaxPlatformTabs();
@@ -2485,32 +2572,29 @@ async function loadTaxReports(showToastMsg = true) {
     }
 }
 
-function getValidPlatformMonths(platform) {
-    const platsMap = getTaxPlatformsMap();
+function getValidPlatformMonths(platform, reportType = taxActiveReportType) {
+    const platsMap = getTaxPlatformsMap(reportType);
+    const monthSet = new Set();
     if (platform === 'ALL') {
-        const monthSet = new Set();
         ['AJIO', 'MYNTRA', 'FLIPKART'].forEach(p => {
             const platMonthsObj = platsMap?.[p]?.months || {};
             Object.keys(platMonthsObj).forEach(m => {
                 const d = platMonthsObj[m];
                 if ((d.files && d.files.length > 0) || (d.old_files && d.old_files.length > 0)) {
-                    monthSet.add(m);
+                    monthSet.add(m.toLowerCase());
                 }
             });
         });
-        const monthOrder = (taxAllData.available_months || ['apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec', 'jan', 'feb', 'mar']).map(m => m.toLowerCase());
-        return Array.from(monthSet).sort((a, b) => {
-            const idxA = monthOrder.indexOf(a.toLowerCase());
-            const idxB = monthOrder.indexOf(b.toLowerCase());
-            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-            return a.localeCompare(b);
+    } else {
+        const platMonthsObj = platsMap?.[platform]?.months || {};
+        Object.keys(platMonthsObj).forEach(m => {
+            const d = platMonthsObj[m];
+            if ((d.files && d.files.length > 0) || (d.old_files && d.old_files.length > 0)) {
+                monthSet.add(m.toLowerCase());
+            }
         });
     }
-    const platMonthsObj = platsMap?.[platform]?.months || {};
-    return Object.keys(platMonthsObj).filter(m => {
-        const d = platMonthsObj[m];
-        return (d.files && d.files.length > 0) || (d.old_files && d.old_files.length > 0);
-    });
+    return sortTaxMonthsChronological(Array.from(monthSet));
 }
 
 function updateTaxDriveBadge(status, configured) {
@@ -2531,13 +2615,12 @@ function switchTaxPlatform(platform) {
     const validMonths = getValidPlatformMonths(taxActivePlatform);
     if (validMonths.length > 0) {
         if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
-            taxActiveMonth = validMonths[0];
+            taxActiveMonth = validMonths[validMonths.length - 1];
         }
     } else {
         taxActiveMonth = '';
     }
-    const selFiles = document.getElementById('taxUploadMonthSelectFiles');
-    if (selFiles && taxActiveMonth) selFiles.value = taxActiveMonth;
+    applyDefaultLatestTaxUploadMonth(false);
 
     renderTaxPlatformTabs();
     renderTaxMonthChips();
@@ -2588,7 +2671,7 @@ function renderTaxMonthChips() {
     }
 
     if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
-        taxActiveMonth = validMonths[0];
+        taxActiveMonth = validMonths[validMonths.length - 1];
     }
 
     validMonths.forEach(m => {
@@ -2623,8 +2706,6 @@ function renderTaxMonthChips() {
 function switchTaxMonth(month) {
     taxActiveMonth = month.toLowerCase();
     taxSelectedKeys.clear();
-    const selFiles = document.getElementById('taxUploadMonthSelectFiles');
-    if (selFiles) selFiles.value = taxActiveMonth;
     renderTaxMonthChips();
     renderTaxFilesTable();
 }
