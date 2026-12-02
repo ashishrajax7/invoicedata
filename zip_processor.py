@@ -1317,9 +1317,19 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
     if modified:
         save_registry(registry, sync_to_drive=True)
 
-    # Trigger Google Drive cleanup in the background
+    # Trigger Google Drive permanent cleanup in the background
+    parties_to_purge = list(removed_parties)
+    def _bg_drive_cleanup():
+        for item in parties_to_purge:
+            try:
+                plat_name, p_code = item.split(':', 1)
+                sync_delete_party_on_drive(plat_name, p_code)
+            except Exception:
+                pass
+        trigger_drive_zip_cleanup()
+
     try:
-        t_clean = threading.Thread(target=trigger_drive_zip_cleanup, daemon=True)
+        t_clean = threading.Thread(target=_bg_drive_cleanup, daemon=True)
         t_clean.start()
     except Exception:
         pass

@@ -1,1 +1,930 @@
-{}
+{
+  "SALE/AJIO/oct/TaxReportData6af2de9c54c258A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:39.350Z",
+    "drive_file_id": "1at6C5Y5Zc4YifLuUCvzeoS7yNfMZ4juC",
+    "party_code": "8",
+    "size": 73216
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de9bbe3d8AJAJ22A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:35.205Z",
+    "drive_file_id": "1Yyma9-XHtkZuy52INeLwUjZ_ApNJUp9a",
+    "party_code": "AJAJ22",
+    "size": 15872
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de9b5553dAJAJ2A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:29.545Z",
+    "drive_file_id": "15ykIlJl04f7TcjroGl7pYn2QuN9MUNXr",
+    "party_code": "AJAJ2",
+    "size": 118784
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de9a6b9d509A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:25.835Z",
+    "drive_file_id": "10xXsGjbnOWnU_ylV-0OrfwC1s8MNY0IZ",
+    "party_code": "09",
+    "size": 203776
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de3720dbc311A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:21.511Z",
+    "drive_file_id": "1dxft99WhmkV1T0dWcEGscaJnF31spCC4",
+    "party_code": "311",
+    "size": 15872
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de2c28c0d304A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:17.159Z",
+    "drive_file_id": "1fAzYohEtjAbrdE4Poc4Z_geKH-z7fvCS",
+    "party_code": "304",
+    "size": 65024
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de2b7eebf303A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:13.448Z",
+    "drive_file_id": "11bqdOx7HKx6k6P5nuvdDeLTrblNs_dk1",
+    "party_code": "303",
+    "size": 109568
+  },
+  "SALE/AJIO/oct/TaxReportData6af2de29a295A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:09.090Z",
+    "drive_file_id": "1BIYWu7FJ-QVRfNHqevbzuN__L0X6n6QU",
+    "party_code": "295",
+    "size": 36352
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddf4c7b288A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:04.691Z",
+    "drive_file_id": "1YqHgbpgAEE6pUV7pqsssN0TV3TQ-ZjtP",
+    "party_code": "8",
+    "size": 22016
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddf285A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:57.242Z",
+    "drive_file_id": "1GcExshbiGLRHiGE2NoXjy32UwweYQ25Y",
+    "party_code": "285",
+    "size": 15872
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddeda52df281A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:52.403Z",
+    "drive_file_id": "1FmcUmaP8LaTAGhFb_R5UK8XT7RJCSguu",
+    "party_code": "281",
+    "size": 18944
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddecb7ccc275A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:47.251Z",
+    "drive_file_id": "1ghVI6VwLWhrNkW318LO_0OiVs98uOBnD",
+    "party_code": "275",
+    "size": 52736
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddcde68e157A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:42.956Z",
+    "drive_file_id": "1BqpbnelFqKK566nvx96JrWdOQ6sqGwsy",
+    "party_code": "57",
+    "size": 910848
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddb4b1476NODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:36.874Z",
+    "drive_file_id": "1IEARvOXxv-IL1VBuuXIAYaNSTzUYz1Tk",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddb323ff8NODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:29.454Z",
+    "drive_file_id": "1n7no5avaH7O_j1ZVTFgngbBxJQnangtE",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddb2aece2NODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:25.147Z",
+    "drive_file_id": "13qBbZB9GE8IygMBrQSu0m6BCXVDyRB5G",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2ddb0b292bNODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:21.310Z",
+    "drive_file_id": "18v4PT_mE-OPLJ4E-x0i2Fdzx8CtgEZ4n",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd9843e262A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:16.986Z",
+    "drive_file_id": "1ATCUxfU6LRXoPetwVolv5IzFgxs0yCYn",
+    "party_code": "2",
+    "size": 929792
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd90aa261A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:11.642Z",
+    "drive_file_id": "16JWIw5ZEAmaMu0_yPbdcV11tB7Faaek6",
+    "party_code": "261",
+    "size": 742400
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd8d2c09cNODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:05.650Z",
+    "drive_file_id": "1X3pKt3Wm2E9b_AqGhXp26SeAchC6QdME",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd7789dcd150A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:13:01.143Z",
+    "drive_file_id": "1vwnPlOAwwo81G6Ldl8Sr9aQ6KoTG53ub",
+    "party_code": "150",
+    "size": 714752
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd5f567b127A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:55.192Z",
+    "drive_file_id": "1a_Fy1rqupcoj4w1_HRe7S5BIJxDXN0p3",
+    "party_code": "27",
+    "size": 248832
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd411d6c249A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:50.450Z",
+    "drive_file_id": "1W48IWfwU_3yZnAct8pYer0zfsT7NNsKK",
+    "party_code": "49",
+    "size": 392192
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd3e6c11c248A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:46.402Z",
+    "drive_file_id": "126hKZ8rikMJ2J5MJ5y_pIg8aKomiDtuz",
+    "party_code": "248",
+    "size": 49152
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd3cc245A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:43.094Z",
+    "drive_file_id": "1t065H9A9iPD4WdgUA-BUnOhN2ByBJOHW",
+    "party_code": "245",
+    "size": 239104
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd39c237A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:39.717Z",
+    "drive_file_id": "1z2yEFoqBziOCdgIqUiFXvwkBmUIDrvG5",
+    "party_code": "237",
+    "size": 320512
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd1dbd235A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:35.816Z",
+    "drive_file_id": "1Amv4IfzpXyaJ2IM5PtOl-fkFR1_rW7mS",
+    "party_code": "235",
+    "size": 112640
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd1b0c233A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:32.313Z",
+    "drive_file_id": "1CLZdp7auBvA0gOkVNMtYS0WjqWpiSDPm",
+    "party_code": "233",
+    "size": 30720
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd1815c1c230A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:27.884Z",
+    "drive_file_id": "1ECh5V6mvhctRV89au0lcLN-fn3l7GZgz",
+    "party_code": "230",
+    "size": 321536
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dd099e228A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:21.940Z",
+    "drive_file_id": "1e4CftQgPp2BjGlT8c8o_yORvionTg61W",
+    "party_code": "228",
+    "size": 942080
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcffc8d225A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:16.210Z",
+    "drive_file_id": "1kjP0IK8Od5J90TiA-vRX2a4Zm244z8qx",
+    "party_code": "5",
+    "size": 111104
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcfad7b201A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:12.438Z",
+    "drive_file_id": "1D7NZ4mcdGlDT58jvTiIifbHfKMvjtj3o",
+    "party_code": "1",
+    "size": 30208
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcf5626c198A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:08.347Z",
+    "drive_file_id": "1KnrjmgMIs5ZlQ9JOoeFs-FLK-bjI7XwX",
+    "party_code": "98",
+    "size": 512000
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcd7c73abNODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:12:03.373Z",
+    "drive_file_id": "1Ejr9ClPLFf9vYtPz3pupvnC0xpVKTM-g",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcd181d221A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:58.600Z",
+    "drive_file_id": "1dxUUkFlnzispGl0HFAjHVq1W11eWjptz",
+    "party_code": "1",
+    "size": 84992
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcc206A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:53.812Z",
+    "drive_file_id": "1D4VMOtEIy1MolcKwOZGGBEL3ucsse6q7",
+    "party_code": "206",
+    "size": 57856
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dcc0a86be202A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:49.770Z",
+    "drive_file_id": "1cuaxfLn3iOAEl5k7p2t9h_kewfY71Q7v",
+    "party_code": "202",
+    "size": 28672
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dca3c13e196A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:40.238Z",
+    "drive_file_id": "1isWnwHx5RHs1unu4Oor8ZEl9C8fKUqF2",
+    "party_code": "96",
+    "size": 323072
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc86177c188A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:35.549Z",
+    "drive_file_id": "1Dtf9vyd2q30sTLbFLexIPCnar_eizthD",
+    "party_code": "88",
+    "size": 18944
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc2ee1f101A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:11:31.218Z",
+    "drive_file_id": "16zxUCdj-pRsR8cwJ93qG_Ix4JjxzMmsj",
+    "party_code": "1",
+    "size": 15137280
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc189d182A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:10:57.284Z",
+    "drive_file_id": "1MTCPU6_Z0N4HNiory6eZvCdKgTyC8tfE",
+    "party_code": "182",
+    "size": 45568
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc170a2b181A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:10:53.489Z",
+    "drive_file_id": "1HO9R0OdhHhbcY6d7l0Dw2kOkV_MLkHfS",
+    "party_code": "81",
+    "size": 107520
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc14e2ad172A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:10:49.539Z",
+    "drive_file_id": "1yeES1eJRIRnlrt1wZRlgOMV4qW4Ni4cw",
+    "party_code": "72",
+    "size": 24576
+  },
+  "SALE/AJIO/oct/TaxReportData6af2dc11ec171A.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:10:46.091Z",
+    "drive_file_id": "1YWCOlAVKJmwVOBCojRCsIm5mlRzkRshn",
+    "party_code": "171",
+    "size": 164352
+  },
+  "SALE/AJIO/oct/old/TaxReportData6af2ddb38a288NODATAA.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-12-02T17:14:02.807Z",
+    "drive_file_id": "1-cJUJhCZAgvh0z-VD6Dq0xQbLqeVIE_5",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304f31066d248M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T16:00:30.920Z",
+    "drive_file_id": "1Dl9VIs-ntjSIXPZRE_A25ZJHfECfWfDm",
+    "party_code": "248",
+    "size": 79872
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30317c4e149M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T16:00:11.422Z",
+    "drive_file_id": "1Ktol67K4xa45wY6NJFgsThXXwYE84FyN",
+    "party_code": "9",
+    "size": 4198912
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af303f31a6d7189M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T16:00:10.418Z",
+    "drive_file_id": "1lDqrZuDA1MlzZZooxrTv2IqXymbILn4Q",
+    "party_code": "189",
+    "size": 1423872
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30439c2910223M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T16:00:10.405Z",
+    "drive_file_id": "1wSub2eIe9xAWPdxj7jD8WGe5lulkv_QF",
+    "party_code": "223",
+    "size": 183808
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30279ee927101M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:54:56.727Z",
+    "drive_file_id": "1K41qGAIpW6wif7MoK4eJCA82m9rs4GTG",
+    "party_code": "101",
+    "size": 13133312
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3065628d63163M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:04.932Z",
+    "drive_file_id": "1KQk6DQklyNvklXIB5OoaWnrF0Hpn7qMB",
+    "party_code": "163",
+    "size": 618496
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3064fdcb35157M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:56.702Z",
+    "drive_file_id": "1FoSCUp-bREME6MsLlOlULK_cjR4FX4FS",
+    "party_code": "157",
+    "size": 8626176
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af306041bMY2M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:31.977Z",
+    "drive_file_id": "1G2rGllPrki3f94iChSTQYeoBbcgsHOHH",
+    "party_code": "2",
+    "size": 105472
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3060323763106M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:27.068Z",
+    "drive_file_id": "1hQMkae9iKK0sgUReV2yVdO0_2hNbiJji",
+    "party_code": "106",
+    "size": 747520
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305f4824e9178M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:16.179Z",
+    "drive_file_id": "1iAVeXhG03mW8kc5LGnoQNSTNekIQKIj2",
+    "party_code": "178",
+    "size": 3427328
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305f413800509M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:03.158Z",
+    "drive_file_id": "1Vu5tIpIwxdRB8QvgD-Rle7zguOh21C1q",
+    "party_code": "509",
+    "size": 5389824
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305d16fe75NODATAM.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:49.816Z",
+    "drive_file_id": "1ixrCN0Z6ieLX5ndJ4xM-0XbVEFZ9KKF4",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305c7d70c5344M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:44.658Z",
+    "drive_file_id": "1W-8NviBcJ5uHfXyx-XnQpEhUwSiCrzl1",
+    "party_code": "344",
+    "size": 147968
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305c6ca0a7336M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:39.079Z",
+    "drive_file_id": "1aYMhtDhU80VADvXD5MPvd2B0bA0vAl8L",
+    "party_code": "336",
+    "size": 183296
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305c630cec303M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:32.262Z",
+    "drive_file_id": "1W-CXfLVJlL7eAVOJ4WJsW32qjs5mAsJ0",
+    "party_code": "303",
+    "size": 534016
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305c5648c5325M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:20.745Z",
+    "drive_file_id": "1s3M1oHYwZiIvADIvHnbiNvc1asw0oxiP",
+    "party_code": "325",
+    "size": 436736
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305c294713297M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:12.840Z",
+    "drive_file_id": "1bUz_YhwC-XnAVpB3VB8hCY3YSMrx6Tb1",
+    "party_code": "297",
+    "size": 228352
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305baef3ab291M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:06.780Z",
+    "drive_file_id": "1eyMuA9mFZJhXC8cPc6UKd0LY_ZqSTb9s",
+    "party_code": "291",
+    "size": 1486848
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305acecc8b288M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:58.460Z",
+    "drive_file_id": "1Sz2SmaDtF0AL9zcKMZASlNtUPG4jbb1O",
+    "party_code": "288",
+    "size": 826880
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af305a637b286M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:51.867Z",
+    "drive_file_id": "18HH9Vx7atdTgq0rLUHZ4m4ausGnq6g7i",
+    "party_code": "6",
+    "size": 579584
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30559392d1NODATAM.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:45.710Z",
+    "drive_file_id": "1eK50ywP1ATRICaOlEXcFavZn6uDQRht8",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3055599ae8200M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:40.639Z",
+    "drive_file_id": "11kA-6QGLEnRBufxO0S08gewTaxzk_ate",
+    "party_code": "200",
+    "size": 3817472
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3052f2bb6d281M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:30.044Z",
+    "drive_file_id": "1VRElkxY7dgWn_NozO054m7vJdFR_5bAx",
+    "party_code": "281",
+    "size": 17920
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3052d0e909274M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:25.713Z",
+    "drive_file_id": "1n79jMF2LDNGEmGg_XbuUctO6UdvghEDL",
+    "party_code": "274",
+    "size": 207360
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30529ace76271M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:20.074Z",
+    "drive_file_id": "1EwDD3vPZ1j43yJkwIpGEJJlT7mYlwPBs",
+    "party_code": "271",
+    "size": 92672
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30523532b9265M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:12.471Z",
+    "drive_file_id": "1Bcb9JoPfVuLg1fEVPKUIeROxwIwwji2z",
+    "party_code": "265",
+    "size": 1021952
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3051f3c411198M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:04.543Z",
+    "drive_file_id": "1NiJ2ZbxMTPb_u_uQ0AW1gPvaur1-firx",
+    "party_code": "198",
+    "size": 5211136
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30515d5b7c264M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:49.446Z",
+    "drive_file_id": "1HOtIQV5mSsCJpP1PNl_dlj_N7bp9SE6j",
+    "party_code": "264",
+    "size": 92160
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3050cd2b1d258M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:44.691Z",
+    "drive_file_id": "1J-c8xe_tEveNVcMU1fdHrOi0ebv29FNW",
+    "party_code": "258",
+    "size": 1491968
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304f0f0fce247M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:32.480Z",
+    "drive_file_id": "1mlfi6RkWIvJP4c9HYNB2i_7_WsF_qS0_",
+    "party_code": "247",
+    "size": 790016
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304ed3b4ab233M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:25.236Z",
+    "drive_file_id": "1gC35Cv3RQBbnkGTYBQ-ABh3-yMGCHlRj",
+    "party_code": "233",
+    "size": 217600
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304eb721c7150M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:18.535Z",
+    "drive_file_id": "1U9c7re50bTJK3Br-fRr7sC7A7S0jOc-_",
+    "party_code": "150",
+    "size": 1646592
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304e378981245M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:36:08.276Z",
+    "drive_file_id": "1-a2lvMrnaYdKg0Rm3DGZjXzD-K3-XR59",
+    "party_code": "245",
+    "size": 639488
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304dad046c235M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:52.327Z",
+    "drive_file_id": "1osQb6DCVXgLl_0r77F7ZohmfJiFFmqeW",
+    "party_code": "235",
+    "size": 745472
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304bf2aefa128M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:45.121Z",
+    "drive_file_id": "1fbS2PlDE05eCEsPSfQnW0kSCjob5kCeT",
+    "party_code": "128",
+    "size": 278528
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304be739b3228M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:37.923Z",
+    "drive_file_id": "1sv8vdtHpUfOx2mhpwc-bg_owDpfmrOl-",
+    "party_code": "228",
+    "size": 2004992
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af304aa5761cNODATAM.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:28.458Z",
+    "drive_file_id": "14n0X6AWVktmusu4gjbNMffIGvW_mP7IK",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3049f5c418225M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:22.659Z",
+    "drive_file_id": "1IcQu7FgkdK-cHZm6c5pk7Z3_NPHgazk8",
+    "party_code": "225",
+    "size": 699904
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3049c9ef0d190M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:35:15.174Z",
+    "drive_file_id": "1pi_gjt7TPu1OEWdY8Ja-FA4HgE4zaezi",
+    "party_code": "190",
+    "size": 1324544
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30436985fb221M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:34:56.261Z",
+    "drive_file_id": "1fqTkwFdbkKBiCy7vk-Su9K_BVEy9U6Po",
+    "party_code": "221",
+    "size": 441856
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3042ca1ced217M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:34:48.890Z",
+    "drive_file_id": "1GyeB3UkFg2OcIEfeUKEfT3ixPIiza2nG",
+    "party_code": "217",
+    "size": 997888
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30428a9453206M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:34:39.857Z",
+    "drive_file_id": "1GCRYSXd5fkj2GiX8nubBZ1PvjcWnJLbf",
+    "party_code": "206",
+    "size": 667648
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af30425427fa203M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:34:31.689Z",
+    "drive_file_id": "12m55d4781x4BwjZP_qsvWzH6xwfM3_4v",
+    "party_code": "203",
+    "size": 1702400
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af302fd8f775139M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:33:58.538Z",
+    "drive_file_id": "1Lgz-LsevGOqnsDqE8LHNmXEkSq8NZFTB",
+    "party_code": "139",
+    "size": 8878080
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af302c330fb0NODATAM.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:33:43.016Z",
+    "drive_file_id": "144gupPxak1DR_AXReU5Q0sEnD-m9meJ1",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/MYNTRA/oct/TaxReportData6af3011f7a6df117M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:33:08.971Z",
+    "drive_file_id": "1FuRH9Qq593s5ppKUkf0gYHVR8-A68hkr",
+    "party_code": "117",
+    "size": 437760
+  },
+  "SALE/MYNTRA/oct/old/TaxReportData6af304f31066d248M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:39:22.727Z",
+    "drive_file_id": "1XZ4lCr9vTlmTRFlVVF9xxHnCkwx37JzO",
+    "party_code": "248",
+    "size": 79872
+  },
+  "SALE/MYNTRA/oct/old/TaxReportData6af30317c4e149M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:27.844Z",
+    "drive_file_id": "1MhetlwgO-7rmKKWrA3sp0a-__qDTFn4U",
+    "party_code": "9",
+    "size": 4198912
+  },
+  "SALE/MYNTRA/oct/old/TaxReportData6af303f31a6d7189M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:26.534Z",
+    "drive_file_id": "1avgLbSPFIxo8m-KO5DnZ3cVz8NgZKbo3",
+    "party_code": "189",
+    "size": 1423872
+  },
+  "SALE/MYNTRA/oct/old/TaxReportData6af30439c2910223M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:38:04.061Z",
+    "drive_file_id": "1ecceW2l42c-rb82MstjJ_WlsovstDXJO",
+    "party_code": "223",
+    "size": 183808
+  },
+  "SALE/MYNTRA/oct/old/TaxReportData6af30279ee927101M.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:37:17.659Z",
+    "drive_file_id": "1-kWalEVoipd05OeGbwTJV6OGWHN6Qc95",
+    "party_code": "101",
+    "size": 13133312
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3230c803e3509F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:42:10.063Z",
+    "drive_file_id": "1fv9pz1IWC8PIzknJFPJViAll5Yvno3Ye",
+    "party_code": "509",
+    "size": 2803200
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322e1aa190F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:57.942Z",
+    "drive_file_id": "1mmIpQRlq5xEkDgxS1Tlkvd4K8WadD36H",
+    "party_code": "190",
+    "size": 61440
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322d1053a4189F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:53.313Z",
+    "drive_file_id": "1QgIagiUtq7Irne5teWR1ka2T1zhh1K2z",
+    "party_code": "189",
+    "size": 65024
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322b8276e3182F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:48.466Z",
+    "drive_file_id": "1VSa_Vduh1SAAYWUHyE-Oluvhf_Lk8rie",
+    "party_code": "182",
+    "size": 74240
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322b618d66178F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:42.563Z",
+    "drive_file_id": "1VZbg84_eJj5a412vOq93WXkd6L5V_7yw",
+    "party_code": "178",
+    "size": 730112
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322ad76eac247F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:35.421Z",
+    "drive_file_id": "1PlCGVKYs5bHqx3GO_0KXqOh4LrRoyeRI",
+    "party_code": "247",
+    "size": 49664
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322a556558150F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:29.692Z",
+    "drive_file_id": "1_f1Qb2xihwmVtPLpCM3p8iLfO49gLX0q",
+    "party_code": "150",
+    "size": 214528
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322a503a45245F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:23.714Z",
+    "drive_file_id": "1CKR_ob2Jf-odTees0Rl8s9nT1IrG4G7n",
+    "party_code": "245",
+    "size": 194048
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322a322097351F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:18.298Z",
+    "drive_file_id": "1_wCrgZbs1fj54Qo9x2-vFui1gTr-IaBO",
+    "party_code": "351",
+    "size": 42496
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af322a24f025344F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:13.091Z",
+    "drive_file_id": "1xV1x7_8sF_zH8OYXa9QheTD6GyA05sRB",
+    "party_code": "344",
+    "size": 30720
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3229fb7b09225F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:07.850Z",
+    "drive_file_id": "15XgpiTU_80p8n6eE8CNjb0lS-jausQYK",
+    "party_code": "225",
+    "size": 55296
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3229d70fb0290F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:41:03.335Z",
+    "drive_file_id": "1eMSC-U4Jc4Y7CJbAIe6cb_OzVMgyUqml",
+    "party_code": "290",
+    "size": 60928
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3229b9b184288F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:58.206Z",
+    "drive_file_id": "1pmztnIfPwG2qXn8Tfd3XIOsCRc4xkthN",
+    "party_code": "288",
+    "size": 18432
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3229898855NODATAF.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:53.763Z",
+    "drive_file_id": "1vsIVHw9CpzgAUnfAeNs5RXrgXVe9b9FJ",
+    "party_code": "NO DATA",
+    "size": 12288
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af32294ae7fa200F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:48.377Z",
+    "drive_file_id": "1fXaiYUvsCynKJT2rPWVNPBvXmgljbmxw",
+    "party_code": "200",
+    "size": 310272
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af32276e1e87149F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:42.841Z",
+    "drive_file_id": "1lUPSg1rOc0QUKHjchiPivBY6MX4ryPEV",
+    "party_code": "149",
+    "size": 193536
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3223e3a9a2139F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:36.870Z",
+    "drive_file_id": "1whLkzszoSVH-GXh2Mhhby8RHdy7mqsNf",
+    "party_code": "139",
+    "size": 97792
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af3222d08076157F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:30.866Z",
+    "drive_file_id": "1a19XyKJokctWpzI12d6M_9wSUNu5z7Wt",
+    "party_code": "157",
+    "size": 224768
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af321c7b4fe8128F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:23.679Z",
+    "drive_file_id": "1zip2svJp6Vz2jGyzW91Mr-MHL9r48ueP",
+    "party_code": "128",
+    "size": 305664
+  },
+  "SALE/FLIPKART/oct/TaxReportData6af32097c1df9101F.csv": {
+    "synced": true,
+    "pending_upload": false,
+    "synced_at": "2026-11-10T15:40:15.508Z",
+    "drive_file_id": "1FoT3phP2txSkPRvotdrS43RuTeOW28cj",
+    "party_code": "101",
+    "size": 685056
+  }
+}

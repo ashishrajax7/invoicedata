@@ -5,7 +5,10 @@
  * Instructions to deploy or update:
  * 1. Open https://script.google.com/ and open your deployed project
  * 2. Select all code, replace with this entire file, and click Save (Floppy icon).
- * 3. Click "Deploy" (top-right blue button) -> "Manage deployments" -> Click Edit (pencil icon)
+ * 3. If updating permanent-delete permissions for ZIP storage (bypasses Trash):
+ *    - Either click "Services (+)" -> add "Drive API", OR select
+ *      "authorizePermanentDeletePermissions" from the top function dropdown and click Run once.
+ * 4. Click "Deploy" (top-right blue button) -> "Manage deployments" -> Click Edit (pencil icon)
  *    -> Under Version, select "New version" -> Click "Deploy".
  *
  * SETTING UP 9-HOUR AUTO-EXPIRY TRIGGER (Runs 24/7 on Google Cloud):
@@ -349,10 +352,10 @@ function doPost(e) {
 
       var catFolder = getOrCreateFolder(partyFolder, category);
 
-      // Overwrite file if same name already exists in category folder
+      // Overwrite file if same name already exists in category folder (permanent delete)
       var sameNameFiles = catFolder.getFilesByName(filename);
       while (sameNameFiles.hasNext()) {
-        sameNameFiles.next().setTrashed(true);
+        permanentlyDeleteDriveItem(sameNameFiles.next());
       }
 
       var decoded = Utilities.base64Decode(base64Content);
@@ -432,34 +435,42 @@ function doPost(e) {
     if (action === 'zip_clear_storage') {
       var platform = (data.platform || 'ALL').toString().trim().toUpperCase();
 
-      // If ALL: Find and trash ALL ZIP_STORAGE folders directly in rootFolder (deletes duplicates too!)
+      // If ALL: Find and permanently delete ALL ZIP_STORAGE folders directly in rootFolder (deletes duplicates too!)
       if (!platform || platform === 'ALL') {
         var allZipFolders = rootFolder.getFoldersByName('ZIP_STORAGE');
-        var trashedCount = 0;
+        var deletedZipCount = 0;
+        var allPerma = true;
         while (allZipFolders.hasNext()) {
           try {
-            allZipFolders.next().setTrashed(true);
-            trashedCount++;
+            var zf = allZipFolders.next();
+            if (!zf.isTrashed()) {
+              var zDel = permanentlyDeleteDriveItem(zf);
+              if (!zDel.ok) allPerma = false;
+              deletedZipCount++;
+            }
           } catch(e) {}
         }
         return jsonResponse({
           success: true,
-          message: 'ZIP_STORAGE (' + trashedCount + ' folders) deleted from Google Drive'
+          permanent_delete: deletedZipCount === 0 ? true : allPerma,
+          message: 'ZIP_STORAGE (' + deletedZipCount + ' folders) permanently deleted from Google Drive'
         });
       }
 
       // If specific platform (e.g. 'AJIO', 'MYNTRA', 'FLIPKART'):
       var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
 
-      // Trash any platform folder matching case-insensitively (e.g. 'Myntra', 'MYNTRA', 'myntra')
+      // Permanently delete any platform folder matching case-insensitively (e.g. 'Myntra', 'MYNTRA', 'myntra')
       var subFolders = zipStorageFolder.getFolders();
-      var trashedSub = 0;
+      var deletedSub = 0;
+      var platPerma = true;
       while (subFolders.hasNext()) {
         var sf = subFolders.next();
-        if (sf.getName().toUpperCase() === platform) {
+        if (!sf.isTrashed() && sf.getName().toUpperCase() === platform) {
           try {
-            sf.setTrashed(true);
-            trashedSub++;
+            var sDel = permanentlyDeleteDriveItem(sf);
+            if (!sDel.ok) platPerma = false;
+            deletedSub++;
           } catch(e) {}
         }
       }
@@ -479,7 +490,8 @@ function doPost(e) {
 
       return jsonResponse({
         success: true,
-        message: 'Platform ' + platform + ' deleted from Google Drive ZIP storage'
+        permanent_delete: deletedSub === 0 ? true : platPerma,
+        message: 'Platform ' + platform + ' permanently deleted from Google Drive ZIP storage'
       });
     }
 
@@ -489,14 +501,21 @@ function doPost(e) {
       var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
       var pFolders = zipStorageFolder.getFolders();
       var deleted = false;
+      var partyPerma = true;
+      var deleteMethod = 'none';
       while (pFolders.hasNext()) {
         var pf = pFolders.next();
-        if (pf.getName().toUpperCase() === platform) {
+        if (!pf.isTrashed() && pf.getName().toUpperCase() === platform) {
           var partyIter = pf.getFoldersByName(partyCode);
           while (partyIter.hasNext()) {
             try {
-              partyIter.next().setTrashed(true);
-              deleted = true;
+              var partyFolderItem = partyIter.next();
+              if (!partyFolderItem.isTrashed()) {
+                var pDel = permanentlyDeleteDriveItem(partyFolderItem);
+                if (!pDel.ok) partyPerma = false;
+                deleteMethod = pDel.method;
+                deleted = true;
+              }
             } catch(e) {}
           }
         }
@@ -515,8 +534,10 @@ function doPost(e) {
       return jsonResponse({
         success: true,
         deleted: deleted,
+        permanent_delete: deleted ? partyPerma : true,
+        delete_method: deleteMethod,
         party_code: partyCode,
-        message: 'Party ' + partyCode + ' deleted from Google Drive'
+        message: 'Party ' + partyCode + ' permanently deleted from Google Drive'
       });
     }
 
@@ -631,13 +652,100 @@ function getOrCreateZipStorageFolder(rootFolder) {
           lf.moveTo(primary);
         }
       }
-      dup.setTrashed(true);
+      permanentlyDeleteDriveItem(dup);
     } catch (mergeErr) {
       Logger.log('Note on duplicate folder cleanup: ' + mergeErr);
     }
   }
 
   return primary;
+}
+
+/**
+ * Permanently deletes a Google Drive File or Folder (bypasses Trash completely).
+ * Priority:
+ *   1. Drive Advanced Service v3 (Drive.Files['delete'])
+ *   2. Drive Advanced Service v2 (Drive.Files.remove)
+ *   3. Google Drive REST API v3 DELETE via UrlFetchApp + ScriptApp.getOAuthToken()
+ *   4. Fallback to item.setTrashed(true) only if permanent delete is unauthorized
+ */
+function permanentlyDeleteDriveItem(item) {
+  if (!item) return { ok: false, method: 'none' };
+  var itemId = null;
+  try {
+    itemId = item.getId();
+  } catch (idErr) {
+    return { ok: false, method: 'none' };
+  }
+
+  // 1 & 2. Try Apps Script Advanced Drive Service if enabled
+  try {
+    if (typeof Drive !== 'undefined' && Drive && Drive.Files) {
+      if (typeof Drive.Files['delete'] === 'function') {
+        try {
+          Drive.Files['delete'](itemId, { supportsAllDrives: true });
+        } catch (paramErr) {
+          Drive.Files['delete'](itemId);
+        }
+        return { ok: true, method: 'drive_v3_service' };
+      }
+      if (typeof Drive.Files.remove === 'function') {
+        try {
+          Drive.Files.remove(itemId, { supportsAllDrives: true });
+        } catch (paramErr2) {
+          Drive.Files.remove(itemId);
+        }
+        return { ok: true, method: 'drive_v2_service' };
+      }
+    }
+  } catch (advErr) {
+    Logger.log('Advanced Drive permanent delete fallback for ' + itemId + ': ' + advErr);
+  }
+
+  // 3. Try Google Drive REST API v3 directly with OAuth token (no Advanced Service required)
+  try {
+    var token = ScriptApp.getOAuthToken();
+    if (token) {
+      var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(itemId) + '?supportsAllDrives=true';
+      var resp = UrlFetchApp.fetch(url, {
+        method: 'delete',
+        headers: {
+          Authorization: 'Bearer ' + token
+        },
+        muteHttpExceptions: true
+      });
+      var code = resp.getResponseCode();
+      if (code === 200 || code === 204 || code === 404) {
+        return { ok: true, method: 'drive_v3_rest' };
+      }
+      Logger.log('Drive REST permanent delete returned ' + code + ' for ' + itemId + ': ' + resp.getContentText());
+    }
+  } catch (restErr) {
+    Logger.log('Drive REST permanent delete error for ' + itemId + ': ' + restErr);
+  }
+
+  // 4. Safe fallback to Trash if permanent delete permissions aren't granted yet
+  try {
+    item.setTrashed(true);
+    return { ok: false, method: 'trash_fallback' };
+  } catch (trashErr) {
+    return { ok: false, method: 'failed' };
+  }
+}
+
+/**
+ * Optional one-time helper to run manually in the Apps Script editor
+ * so Google grants OAuth permission for direct permanent Drive deletion.
+ */
+function authorizePermanentDeletePermissions() {
+  var token = ScriptApp.getOAuthToken();
+  var resp = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + token },
+    muteHttpExceptions: true
+  });
+  Logger.log('Drive REST permanent-delete auth status: ' + resp.getResponseCode() + ' ' + resp.getContentText());
+  return resp.getResponseCode();
 }
 
 function normalizeReportTypeName(rt) {
@@ -687,7 +795,7 @@ function writeZipRegistryFile(zipStorageFolder, regContent) {
     if (!rf.isTrashed() && !primary) {
       primary = rf;
     } else {
-      try { rf.setTrashed(true); } catch (e) {}
+      try { permanentlyDeleteDriveItem(rf); } catch (e) {}
     }
   }
   if (primary) {
@@ -835,12 +943,12 @@ function buildAndSyncZipRegistryFromDrive(zipStorageFolder) {
         }
       }
 
-      // If party folder has no active files, trash empty folder after grace period
+      // If party folder has no active files, permanently delete empty folder after grace period
       if (totalFilesCount === 0) {
         var pUpdatedMs = 0;
         try { pUpdatedMs = partyFolder.getLastUpdated().getTime(); } catch (e) {}
         if (!pUpdatedMs || (nowMs - pUpdatedMs) >= EMPTY_GRACE_MS) {
-          try { partyFolder.setTrashed(true); } catch (e) {}
+          try { permanentlyDeleteDriveItem(partyFolder); } catch (e) {}
         }
         if (existingEntry) {
           delete regData.platforms[pName].parties[pCode];
@@ -858,7 +966,7 @@ function buildAndSyncZipRegistryFromDrive(zipStorageFolder) {
       }
 
       if (expired) {
-        try { partyFolder.setTrashed(true); } catch (e) {}
+        try { permanentlyDeleteDriveItem(partyFolder); } catch (e) {}
         if (existingEntry) {
           delete regData.platforms[pName].parties[pCode];
           changed = true;
@@ -1015,17 +1123,17 @@ function cleanupExpiredZipFiles(optRootFolder) {
         } catch (fErr) {}
       }
 
-      // Trash the entire party code folder (101, 509, etc.) and all its subfolders
+      // Permanently delete the entire party code folder (101, 509, etc.) and all its subfolders (bypass Trash)
       if (isExpired) {
         try {
-          Logger.log('Deleting expired/empty party folder: ' + partyFolder.getName() + ' (' + pName + ')');
-          partyFolder.setTrashed(true);
+          var delRes = permanentlyDeleteDriveItem(partyFolder);
+          Logger.log('Deleted expired/empty party folder (' + delRes.method + '): ' + partyFolder.getName() + ' (' + pName + ')');
           deletedCount++;
           if (regData && regData.platforms && regData.platforms[pName] && regData.platforms[pName].parties) {
             delete regData.platforms[pName].parties[pCode];
           }
         } catch (delErr) {
-          Logger.log('Error trashing party folder ' + pCode + ': ' + delErr);
+          Logger.log('Error deleting party folder ' + pCode + ': ' + delErr);
         }
       }
     }
