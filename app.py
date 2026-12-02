@@ -880,6 +880,15 @@ def delete_tax_file_route():
     res = tax_processor.delete_tax_file(platform, month, filename, is_old=is_old, report_type=report_type)
     return jsonify(res)
 
+@app.route('/api/tax/delete_bulk', methods=['POST'])
+def delete_tax_files_bulk_route():
+    payload = request.get_json() or {}
+    items = payload.get('items', [])
+    if not items or not isinstance(items, list):
+        return jsonify({'success': False, 'error': 'No items provided for bulk deletion'}), 400
+    res = tax_processor.delete_tax_files_bulk(items)
+    return jsonify(res)
+
 @app.route('/api/tax/delete_all', methods=['POST'])
 def delete_all_tax_files_route():
     payload = request.get_json() or {}

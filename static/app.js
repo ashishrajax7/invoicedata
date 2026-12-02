@@ -2290,6 +2290,10 @@ let taxAllData = {
     drive_folder_id: ''
 };
 let taxSearchQuery = '';
+let taxSyncFilter = 'ALL'; // 'ALL' | 'SYNCED' | 'UNSYNCED'
+let taxSelectedKeys = new Set();
+let taxFileLookupMap = {};
+let taxVisibleKeys = [];
 let taxOldAccordionOpen = false;
 let taxRenameState = { report_type: 'SALE', platform: '', month: '', old_filename: '' };
 
@@ -2331,6 +2335,7 @@ function switchTaxReportType(rt) {
     const normalized = (rt || 'SALE').toUpperCase() === 'RETURN' ? 'RETURN' : 'SALE';
     taxActiveReportType = normalized;
     taxUploadReportType = normalized;
+    taxSelectedKeys.clear();
     const validMonths = getValidPlatformMonths(taxActivePlatform);
     if (validMonths.length > 0) {
         if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
@@ -2433,6 +2438,7 @@ function syncTaxMonthSelection(monthVal) {
     const selFiles = document.getElementById('taxUploadMonthSelectFiles');
     if (selFiles && selFiles.value !== val) selFiles.value = val;
     taxActiveMonth = val;
+    taxSelectedKeys.clear();
     renderTaxMonthChips();
     renderTaxFilesTable();
 }
@@ -2521,6 +2527,7 @@ function updateTaxDriveBadge(status, configured) {
 
 function switchTaxPlatform(platform) {
     taxActivePlatform = platform;
+    taxSelectedKeys.clear();
     const validMonths = getValidPlatformMonths(taxActivePlatform);
     if (validMonths.length > 0) {
         if (!taxActiveMonth || !validMonths.includes(taxActiveMonth)) {
@@ -2615,6 +2622,7 @@ function renderTaxMonthChips() {
 
 function switchTaxMonth(month) {
     taxActiveMonth = month.toLowerCase();
+    taxSelectedKeys.clear();
     const selFiles = document.getElementById('taxUploadMonthSelectFiles');
     if (selFiles) selFiles.value = taxActiveMonth;
     renderTaxMonthChips();
@@ -2624,6 +2632,130 @@ function switchTaxMonth(month) {
 function filterTaxTable(query) {
     taxSearchQuery = (query || '').toLowerCase().trim();
     renderTaxFilesTable();
+}
+
+function getTaxSelectionKey(f) {
+    const rt = f._report_type || f.report_type || taxActiveReportType;
+    const plat = f._platform || taxActivePlatform;
+    const month = f._month || taxActiveMonth;
+    return `${rt}||${plat}||${month}||${f.filename}`;
+}
+
+function setTaxSyncFilter(filterMode) {
+    const mode = (filterMode || 'ALL').toUpperCase();
+    taxSyncFilter = (mode === 'SYNCED' || mode === 'UNSYNCED') ? mode : 'ALL';
+    renderTaxFilesTable();
+}
+
+function renderTaxSyncFilterButtons(allCount, syncedCount, unsyncedCount) {
+    const counts = { ALL: allCount, SYNCED: syncedCount, UNSYNCED: unsyncedCount };
+    ['ALL', 'SYNCED', 'UNSYNCED'].forEach(mode => {
+        const btn = document.getElementById(`taxSyncFilterBtn-${mode}`);
+        const countEl = document.getElementById(`taxFilterCount-${mode}`);
+        if (countEl) countEl.textContent = counts[mode];
+        if (!btn) return;
+        const isActive = (taxSyncFilter === mode);
+        if (mode === 'ALL') {
+            btn.className = isActive
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-slate-800 text-white shadow-2xs transition flex items-center gap-1.5'
+                : 'px-3 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1.5';
+            if (countEl) countEl.className = `px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? 'bg-slate-700 text-slate-100' : 'bg-slate-200 text-slate-700'}`;
+        } else if (mode === 'SYNCED') {
+            btn.className = isActive
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white shadow-2xs transition flex items-center gap-1.5'
+                : 'px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition flex items-center gap-1.5';
+            if (countEl) countEl.className = `px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? 'bg-emerald-700 text-emerald-100' : 'bg-emerald-100 text-emerald-800'}`;
+        } else {
+            btn.className = isActive
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white shadow-2xs transition flex items-center gap-1.5'
+                : 'px-3 py-1 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition flex items-center gap-1.5';
+            if (countEl) countEl.className = `px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? 'bg-rose-700 text-rose-100' : 'bg-rose-100 text-rose-800'}`;
+        }
+    });
+
+    const quickBtn = document.getElementById('taxSelectUnsyncedBtn');
+    if (quickBtn) {
+        if (unsyncedCount > 0) {
+            quickBtn.classList.remove('hidden');
+            quickBtn.innerHTML = `<i class="fa-solid fa-check-double text-[10px]"></i><span>Select All Not Synced (${unsyncedCount})</span>`;
+        } else {
+            quickBtn.classList.add('hidden');
+        }
+    }
+}
+
+function updateTaxSelectionUI() {
+    const bar = document.getElementById('taxBulkSelectionBar');
+    const label = document.getElementById('taxSelectedCountLabel');
+    const selectAllCb = document.getElementById('taxSelectAllCheckbox');
+
+    if (bar && label) {
+        if (taxSelectedKeys.size > 0) {
+            bar.classList.remove('hidden');
+            label.textContent = `${taxSelectedKeys.size} selected`;
+        } else {
+            bar.classList.add('hidden');
+        }
+    }
+
+    if (selectAllCb) {
+        if (taxVisibleKeys.length === 0) {
+            selectAllCb.checked = false;
+            selectAllCb.indeterminate = false;
+            selectAllCb.disabled = true;
+        } else {
+            selectAllCb.disabled = false;
+            let checkedVisible = 0;
+            taxVisibleKeys.forEach(k => {
+                if (taxSelectedKeys.has(k)) checkedVisible++;
+            });
+            selectAllCb.checked = (checkedVisible === taxVisibleKeys.length);
+            selectAllCb.indeterminate = (checkedVisible > 0 && checkedVisible < taxVisibleKeys.length);
+        }
+    }
+}
+
+function toggleTaxFileSelection(selKey, isChecked) {
+    if (!selKey) return;
+    if (isChecked) {
+        taxSelectedKeys.add(selKey);
+    } else {
+        taxSelectedKeys.delete(selKey);
+    }
+    updateTaxSelectionUI();
+}
+
+function toggleSelectAllTaxFiles(isChecked) {
+    taxVisibleKeys.forEach(k => {
+        if (isChecked) {
+            taxSelectedKeys.add(k);
+        } else {
+            taxSelectedKeys.delete(k);
+        }
+    });
+    document.querySelectorAll('.tax-row-checkbox').forEach(cb => {
+        cb.checked = isChecked;
+    });
+    updateTaxSelectionUI();
+}
+
+function selectAllUnsyncedTaxFiles() {
+    taxSyncFilter = 'UNSYNCED';
+    taxSelectedKeys.clear();
+    Object.keys(taxFileLookupMap).forEach(k => {
+        if (!taxFileLookupMap[k].is_synced) {
+            taxSelectedKeys.add(k);
+        }
+    });
+    renderTaxFilesTable();
+}
+
+function clearTaxSelection() {
+    taxSelectedKeys.clear();
+    document.querySelectorAll('.tax-row-checkbox').forEach(cb => {
+        cb.checked = false;
+    });
+    updateTaxSelectionUI();
 }
 
 function renderTaxFilesTable() {
@@ -2657,16 +2789,42 @@ function renderTaxFilesTable() {
         oldFiles = (monthData.old_files || []).map(f => ({ ...f, _platform: taxActivePlatform, _month: taxActiveMonth, _report_type: taxActiveReportType }));
     }
 
-    // Filter files
+    // Build lookup map for checkboxes and prune stale selections
+    taxFileLookupMap = {};
+    const validKeySet = new Set();
+    allFiles.forEach(f => {
+        const k = getTaxSelectionKey(f);
+        validKeySet.add(k);
+        taxFileLookupMap[k] = {
+            report_type: f._report_type || f.report_type || taxActiveReportType,
+            platform: f._platform || taxActivePlatform,
+            month: f._month || taxActiveMonth,
+            filename: f.filename,
+            is_old: false,
+            is_synced: Boolean(f.is_synced)
+        };
+    });
+    Array.from(taxSelectedKeys).forEach(k => {
+        if (!validKeySet.has(k)) taxSelectedKeys.delete(k);
+    });
+
+    const unsyncedFiles = allFiles.filter(f => !f.is_synced);
+    const unsyncedCount = unsyncedFiles.length;
+    const syncedCount = allFiles.length - unsyncedCount;
+
+    renderTaxSyncFilterButtons(allFiles.length, syncedCount, unsyncedCount);
+
+    // Filter files by sync status and search query
     const filteredFiles = allFiles.filter(f => {
+        if (taxSyncFilter === 'SYNCED' && !f.is_synced) return false;
+        if (taxSyncFilter === 'UNSYNCED' && f.is_synced) return false;
         if (!taxSearchQuery) return true;
         return (f.filename || '').toLowerCase().includes(taxSearchQuery) ||
                (f.party_code || '').toLowerCase().includes(taxSearchQuery) ||
                (f._platform || '').toLowerCase().includes(taxSearchQuery);
     });
 
-    const unsyncedFiles = allFiles.filter(f => !f.is_synced);
-    const unsyncedCount = unsyncedFiles.length;
+    taxVisibleKeys = filteredFiles.map(f => getTaxSelectionKey(f));
 
     if (syncBadge) {
         if (unsyncedCount > 0) {
@@ -2690,7 +2848,7 @@ function renderTaxFilesTable() {
             countEl.textContent = `0 files in ${taxActivePlatform === 'ALL' ? 'All Platforms' : taxActivePlatform}`;
         } else {
             const platLabel = taxActivePlatform === 'ALL' ? 'ALL PLATFORMS' : taxActivePlatform;
-            countEl.textContent = `${allFiles.length} file${allFiles.length === 1 ? '' : 's'} in ${taxActiveMonth.toUpperCase()} (${platLabel}) • ${allFiles.length - unsyncedCount} synced, ${unsyncedCount} pending`;
+            countEl.textContent = `${allFiles.length} file${allFiles.length === 1 ? '' : 's'} in ${taxActiveMonth.toUpperCase()} (${platLabel}) • ${syncedCount} synced, ${unsyncedCount} not synced`;
         }
     }
 
@@ -2713,17 +2871,21 @@ function renderTaxFilesTable() {
     if (!tbody) return;
 
     if (!taxActiveMonth || filteredFiles.length === 0) {
+        let emptyTitle = allFiles.length === 0
+            ? `No tax files found in ${taxActivePlatform === 'ALL' ? 'Any Platform' : taxActivePlatform}`
+            : (taxSyncFilter === 'UNSYNCED' ? 'No Not Synced files in this view' : (taxSyncFilter === 'SYNCED' ? 'No Synced files in this view' : 'No matching files found'));
         tbody.innerHTML = `
             <tr>
-                <td colspan="6" class="text-center py-12 text-slate-400">
+                <td colspan="7" class="text-center py-12 text-slate-400">
                     <div class="flex flex-col items-center justify-center space-y-2">
                         <i class="fa-regular fa-folder-open text-3xl text-slate-300"></i>
-                        <span class="text-xs font-semibold text-slate-600">${allFiles.length === 0 ? `No tax files found in ${taxActivePlatform === 'ALL' ? 'Any Platform' : taxActivePlatform}` : 'No matching files found'}</span>
-                        <p class="text-[11px] text-slate-400">Upload tax Excel / CSV files above to organize into months.</p>
+                        <span class="text-xs font-semibold text-slate-600">${emptyTitle}</span>
+                        <p class="text-[11px] text-slate-400">${allFiles.length === 0 ? 'Upload tax Excel / CSV files above to organize into months.' : 'Try changing the Sync filter or search query above.'}</p>
                     </div>
                 </td>
             </tr>
         `;
+        updateTaxSelectionUI();
         renderTaxOldFilesAccordion(oldFiles);
         return;
     }
@@ -2733,6 +2895,8 @@ function renderTaxFilesTable() {
         const filePlat = f._platform || taxActivePlatform;
         const fileMonth = f._month || taxActiveMonth;
         const channelBadgeHtml = getPlatformChannelBadge(filePlat);
+        const selKey = getTaxSelectionKey(f);
+        const isChecked = taxSelectedKeys.has(selKey);
 
         const platPillColor = filePlat === 'AJIO' 
             ? 'bg-purple-100 text-purple-800 border-purple-200' 
@@ -2763,9 +2927,14 @@ function renderTaxFilesTable() {
             ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-200/90 shadow-2xs" title="No order or party data in this file"><i class="fa-solid fa-ban text-[10px] text-slate-400"></i><span>NO DATA</span></span>`
             : `<span class="inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${platPillColor}">${escapeHtml(pCodeRaw)}</span>`;
 
+        const rowBgClass = isChecked ? 'bg-rose-50/60' : (!isSynced ? 'bg-rose-50/20' : '');
+
         return `
-            <tr id="tax-row-${escapedFn}" class="hover:bg-slate-50/80 transition group ${!isSynced ? 'bg-rose-50/20' : ''}">
-                <td class="py-2.5 px-4 text-center text-slate-400 font-mono text-[11px]">${idx + 1}</td>
+            <tr id="tax-row-${escapedFn}" class="hover:bg-slate-50/80 transition group ${rowBgClass}">
+                <td class="py-2.5 pl-4 pr-2 text-center">
+                    <input type="checkbox" class="tax-row-checkbox w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer" data-sel-key="${escapeHtml(selKey)}" onchange="toggleTaxFileSelection(this.dataset.selKey, this.checked)" ${isChecked ? 'checked' : ''}>
+                </td>
+                <td class="py-2.5 px-3 text-center text-slate-400 font-mono text-[11px]">${idx + 1}</td>
                 <td class="py-2.5 px-4 font-mono text-xs flex items-center gap-2">
                     ${channelBadgeHtml}
                     <i class="fa-solid fa-file-excel ${isSynced ? 'text-emerald-600' : 'text-rose-500'} text-sm"></i>
@@ -2794,6 +2963,8 @@ function renderTaxFilesTable() {
             </tr>
         `;
     }).join('');
+
+    updateTaxSelectionUI();
 
     // Render old / archived files accordion
     renderTaxOldFilesAccordion(oldFiles);
@@ -3088,6 +3259,73 @@ async function deleteTaxReportFile(platform, month, filename, isOld = false, rep
     } catch (err) {
         console.error(err);
         showToast('Error deleting file', 'error');
+    }
+}
+
+async function deleteSelectedTaxFiles() {
+    const items = [];
+    Array.from(taxSelectedKeys).forEach(k => {
+        if (taxFileLookupMap[k]) {
+            items.push(taxFileLookupMap[k]);
+        }
+    });
+    if (items.length === 0) {
+        showToast('Please select at least 1 file to delete.', 'info');
+        return;
+    }
+
+    const syncedCount = items.filter(it => it.is_synced).length;
+    const unsyncedCount = items.length - syncedCount;
+    let detailMsg = '';
+    if (syncedCount === 0) {
+        detailMsg = `${unsyncedCount} Not Synced file(s) sirf system me hain (Drive par nahi gaye), isliye seedha aur turant delete ho jayenge.`;
+    } else if (unsyncedCount === 0) {
+        detailMsg = `${syncedCount} Synced file(s) system aur Google Drive dono se delete ho jayenge.`;
+    } else {
+        detailMsg = `${unsyncedCount} Not Synced file(s) system se turant delete honge aur ${syncedCount} Synced file(s) system + Google Drive dono se delete honge.`;
+    }
+
+    const confirmed = await showCustomConfirm({
+        title: `Delete ${items.length} Selected File(s)?`,
+        message: `Are you sure you want to delete ${items.length} selected tax file(s)?\n\n${detailMsg}`,
+        icon: 'fa-trash-can',
+        iconColor: 'text-rose-600',
+        iconBg: 'bg-rose-100',
+        confirmText: `Delete Selected (${items.length})`,
+        confirmBtnClass: 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/30'
+    });
+    if (!confirmed) return;
+
+    const btn = document.getElementById('taxDeleteSelectedBtn');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[11px]"></i> <span>Deleting...</span>';
+    }
+
+    showToast(`Deleting ${items.length} selected file(s)...`, 'info');
+    try {
+        const res = await fetch('/api/tax/delete_bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items })
+        });
+        const result = await res.json();
+        if (result.success) {
+            taxSelectedKeys.clear();
+            showToast(`Deleted ${result.deleted_count} file(s) successfully!`, 'success');
+            await loadTaxReports(false);
+        } else {
+            showToast(result.error || 'Bulk delete failed', 'error');
+        }
+    } catch (err) {
+        console.error(err);
+        showToast('Error deleting selected files', 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml || '<i class="fa-solid fa-trash-can text-[11px]"></i> <span>Delete Selected</span>';
+        }
     }
 }
 

@@ -1661,8 +1661,10 @@ def delete_tax_file(platform, month, filename, is_old=False, report_type='SALE')
 
     manifest = load_sync_manifest()
     sync_key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=rt)
+    s_info = manifest.get(sync_key, {})
     existed_locally = os.path.exists(file_path)
     existed_in_manifest = sync_key in manifest
+    had_drive_copy = (not existed_in_manifest) or bool(s_info.get('synced')) or bool(s_info.get('drive_file_id'))
 
     cfg = load_tax_config()
     gas_url = (cfg.get('gas_url') or '').strip()
@@ -1678,36 +1680,155 @@ def delete_tax_file(platform, month, filename, is_old=False, report_type='SALE')
         if existed_in_manifest:
             remove_from_sync_manifest(platform, month, filename, is_old=is_old, report_type=rt)
 
-        # If month is now completely empty locally, remove month directory
+        # If month/old is now completely empty locally, remove empty folders
+        old_dir = os.path.join(month_dir, 'old')
+        if os.path.exists(old_dir):
+            rem_old_only = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')]
+            if len(rem_old_only) == 0:
+                safe_rmtree(old_dir)
         if os.path.exists(month_dir):
             rem_active = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')]
-            rem_old_dir = os.path.join(month_dir, 'old')
-            rem_old = [f for f in os.listdir(rem_old_dir) if os.path.isfile(os.path.join(rem_old_dir, f)) and not f.startswith('.')] if os.path.exists(rem_old_dir) else []
+            rem_old = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')] if os.path.exists(old_dir) else []
             if len(rem_active) == 0 and len(rem_old) == 0:
                 safe_rmtree(month_dir)
     except Exception as e:
         return {'success': False, 'error': f"Delete error: {str(e)}"}
 
-    # Delete on Google Drive (via GAS or Drive API)
+    # Skip slow Drive API call if file was never synced to Drive
     drive_deleted = False
-    if gas_url:
-        res = delete_in_gas(gas_url, platform, month, filename, is_old, root_id, report_type=rt)
-        drive_deleted = bool(res.get('success'))
-    elif gdrive.is_connected and gdrive.root_folder_id:
-        rt_fid = gdrive.get_or_create_folder(rt.title())
-        plat_fid = gdrive.get_or_create_folder(platform, rt_fid) if rt_fid else None
-        if plat_fid:
-            month_fid = gdrive.get_or_create_folder(month, plat_fid)
-            if month_fid:
-                target_fid = gdrive.get_or_create_folder('old', month_fid) if is_old else month_fid
-                drive_deleted = gdrive.delete_file(filename, target_fid)
+    if had_drive_copy:
+        if gas_url:
+            res = delete_in_gas(gas_url, platform, month, filename, is_old, root_id, report_type=rt)
+            drive_deleted = bool(res.get('success'))
+        elif gdrive.is_connected and gdrive.root_folder_id:
+            rt_fid = gdrive.get_or_create_folder(rt.title())
+            plat_fid = gdrive.get_or_create_folder(platform, rt_fid) if rt_fid else None
+            if plat_fid:
+                month_fid = gdrive.get_or_create_folder(month, plat_fid)
+                if month_fid:
+                    target_fid = gdrive.get_or_create_folder('old', month_fid) if is_old else month_fid
+                    drive_deleted = gdrive.delete_file(filename, target_fid)
 
     _last_tax_drive_sync_ts = 0.0
     return {
         'success': True,
         'report_type': rt,
         'filename': filename,
-        'gdrive_deleted': drive_deleted
+        'gdrive_deleted': drive_deleted,
+        'skipped_drive': not had_drive_copy
+    }
+
+
+def delete_tax_files_bulk(items):
+    """
+    Bulk-deletes multiple tax files cleanly.
+    - Local + manifest removals are applied in one atomic manifest write.
+    - Unsynced local files (never uploaded to Drive) skip GAS HTTP calls for instant deletion.
+    - Files present on Drive are deleted concurrently via ThreadPoolExecutor.
+    """
+    global _last_tax_drive_sync_ts
+    import concurrent.futures
+
+    if not items or not isinstance(items, list):
+        return {'success': False, 'error': 'No files selected for deletion'}
+
+    manifest = load_sync_manifest()
+    manifest_changed = False
+    cfg = load_tax_config()
+    gas_url = (cfg.get('gas_url') or '').strip()
+    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
+
+    deleted_count = 0
+    drive_targets = []
+    touched_months = set()
+    errors = []
+
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        rt = normalize_report_type(raw.get('report_type', 'SALE'))
+        platform = normalize_platform(raw.get('platform', 'AJIO'))
+        month = normalize_month(raw.get('month', ''))
+        filename = str(raw.get('filename', '')).strip()
+        is_old = bool(raw.get('is_old', False))
+        if not filename:
+            continue
+
+        month_dir = get_tax_month_dir(platform, month, report_type=rt)
+        target_dir = os.path.join(month_dir, 'old') if is_old else month_dir
+        file_path = os.path.join(target_dir, filename)
+        sync_key = get_file_sync_key(platform, month, filename, is_old=is_old, report_type=rt)
+
+        s_info = manifest.get(sync_key)
+        existed_in_manifest = s_info is not None
+        had_drive_copy = (
+            (s_info is None and bool(raw.get('is_synced', True)))
+            or bool((s_info or {}).get('synced'))
+            or bool((s_info or {}).get('drive_file_id'))
+        )
+
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception as e:
+                errors.append(f"{filename}: {e}")
+                continue
+
+        if existed_in_manifest:
+            manifest.pop(sync_key, None)
+            manifest_changed = True
+
+        touched_months.add((rt, platform, month))
+        deleted_count += 1
+
+        if had_drive_copy and (gas_url or (gdrive.is_connected and gdrive.root_folder_id)):
+            drive_targets.append((rt, platform, month, filename, is_old))
+
+    if manifest_changed:
+        save_sync_manifest(manifest)
+
+    for rt, platform, month in touched_months:
+        month_dir = get_tax_month_dir(platform, month, report_type=rt)
+        old_dir = os.path.join(month_dir, 'old')
+        if os.path.exists(old_dir):
+            rem_old_only = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')]
+            if len(rem_old_only) == 0:
+                safe_rmtree(old_dir)
+        if os.path.exists(month_dir):
+            rem_active = [f for f in os.listdir(month_dir) if os.path.isfile(os.path.join(month_dir, f)) and not f.startswith('.')]
+            rem_old = [f for f in os.listdir(old_dir) if os.path.isfile(os.path.join(old_dir, f)) and not f.startswith('.')] if os.path.exists(old_dir) else []
+            if len(rem_active) == 0 and len(rem_old) == 0:
+                safe_rmtree(month_dir)
+
+    drive_deleted_count = 0
+    if drive_targets:
+        def _del_drive_one(t):
+            d_rt, d_plat, d_month, d_fn, d_old = t
+            if gas_url:
+                res = delete_in_gas(gas_url, d_plat, d_month, d_fn, d_old, root_id, report_type=d_rt)
+                return bool(res.get('success'))
+            if gdrive.is_connected and gdrive.root_folder_id:
+                rt_fid = gdrive.get_or_create_folder(d_rt.title())
+                plat_fid = gdrive.get_or_create_folder(d_plat, rt_fid) if rt_fid else None
+                month_fid = gdrive.get_or_create_folder(d_month, plat_fid) if plat_fid else None
+                target_fid = gdrive.get_or_create_folder('old', month_fid) if (month_fid and d_old) else month_fid
+                if target_fid:
+                    return bool(gdrive.delete_file(d_fn, target_fid))
+            return False
+
+        workers = min(5, len(drive_targets))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for ok in pool.map(_del_drive_one, drive_targets):
+                if ok:
+                    drive_deleted_count += 1
+
+    _last_tax_drive_sync_ts = 0.0
+    return {
+        'success': True,
+        'deleted_count': deleted_count,
+        'drive_deleted_count': drive_deleted_count,
+        'skipped_drive_count': deleted_count - len(drive_targets),
+        'errors': errors
     }
 
 
