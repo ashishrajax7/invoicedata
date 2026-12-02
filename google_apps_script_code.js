@@ -80,12 +80,16 @@ function doPost(e) {
       var blob = Utilities.newBlob(decoded, data.mimetype || 'application/octet-stream', filename);
       var newFile = monthFolder.createFile(blob);
 
+      // Enforce max 3 rolling months directly on Drive inside Sale/Return -> Platform
+      var prunedMonths = enforceRolling3MonthsOnDrive(platFolder, month);
+
       return jsonResponse({
         success: true,
         file_id: newFile.getId(),
         file_url: newFile.getUrl(),
         filename: filename,
-        report_type: reportType.toUpperCase()
+        report_type: reportType.toUpperCase(),
+        pruned_months: prunedMonths
       });
     }
 
@@ -746,6 +750,69 @@ function authorizePermanentDeletePermissions() {
   });
   Logger.log('Drive REST permanent-delete auth status: ' + resp.getResponseCode() + ' ' + resp.getContentText());
   return resp.getResponseCode();
+}
+
+/**
+ * Ensures maximum 3 month folders exist under a platform folder on Google Drive.
+ * Uses circular 12-month clustering to prune the oldest month(s) when a 4th month arrives.
+ */
+function enforceRolling3MonthsOnDrive(platFolder, protectedMonth) {
+  if (!platFolder) return [];
+  var MONTH_ORDER = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  var prot = String(protectedMonth || '').trim().toLowerCase();
+
+  var activeFolders = [];
+  var iter = platFolder.getFolders();
+  while (iter.hasNext()) {
+    var f = iter.next();
+    if (f.isTrashed()) continue;
+    var nm = String(f.getName() || '').trim().toLowerCase();
+    var mIdx = MONTH_ORDER.indexOf(nm);
+    if (mIdx !== -1) {
+      var upd = 0;
+      try { upd = f.getLastUpdated().getTime(); } catch (e) {}
+      activeFolders.push({ folder: f, name: nm, idx: mIdx, updatedMs: upd });
+    }
+  }
+
+  if (activeFolders.length <= 3) return [];
+
+  activeFolders.sort(function(a, b) {
+    return a.idx - b.idx;
+  });
+
+  var k = activeFolders.length;
+  var bestPos = 0;
+  var bestGap = -1;
+  var bestTs = 0;
+  for (var i = 0; i < k; i++) {
+    var nxt = activeFolders[(i + 1) % k];
+    var gap = (nxt.idx - activeFolders[i].idx + 12) % 12;
+    if (gap > bestGap || (gap === bestGap && nxt.updatedMs < bestTs)) {
+      bestGap = gap;
+      bestTs = nxt.updatedMs;
+      bestPos = i;
+    }
+  }
+
+  var ordered = [];
+  for (var offset = 0; offset < k; offset++) {
+    ordered.push(activeFolders[(bestPos + 1 + offset) % k]);
+  }
+
+  var pruned = [];
+  var remaining = ordered.length;
+  for (var j = 0; j < ordered.length && remaining > 3; j++) {
+    var cand = ordered[j];
+    if (prot && cand.name === prot) continue;
+    try {
+      cand.folder.setTrashed(true);
+      pruned.push(cand.name);
+      remaining--;
+    } catch (e) {}
+  }
+
+  return pruned;
 }
 
 function normalizeReportTypeName(rt) {

@@ -1055,51 +1055,165 @@ def build_renamed_filename(original_filename, party_code, platform):
 # Lifecycle: 3-Month Rolling Policy & Overwrite / Old Archive
 # -------------------------------------------------------------------------
 
-def enforce_rolling_3_months(platform, report_type='SALE'):
+def _sort_months_oldest_first(months, plat_dir=None, manifest=None, rt='SALE', platform='AJIO'):
+    """
+    Sorts month names oldest -> newest using circular 12-month calendar clustering
+    (handles year rollovers like oct, nov, dec, jan cleanly).
+    """
+    unique = []
+    seen = set()
+    for m in months:
+        mn = normalize_month(m)
+        if mn and mn not in seen:
+            seen.add(mn)
+            unique.append(mn)
+
+    if len(unique) <= 1:
+        return unique
+
+    def _month_ts(m_name):
+        ts = 0.0
+        if plat_dir:
+            p_path = os.path.join(plat_dir, m_name)
+            if os.path.exists(p_path):
+                try:
+                    ts = max(ts, os.path.getmtime(p_path))
+                except Exception:
+                    pass
+        if manifest:
+            pref = f"{rt}/{platform}/{m_name}/"
+            for k, v in manifest.items():
+                if k.startswith(pref):
+                    s_at = v.get('synced_at') or ''
+                    if s_at:
+                        try:
+                            ts = max(ts, datetime.strptime(s_at[:19], '%Y-%m-%d %H:%M:%S').timestamp())
+                        except Exception:
+                            pass
+        return ts
+
+    valid = [m for m in unique if m in MONTH_ORDER]
+    others = [m for m in unique if m not in MONTH_ORDER]
+    others.sort(key=_month_ts)
+
+    if len(valid) <= 1:
+        return others + valid
+
+    idxs = sorted(MONTH_ORDER.index(m) for m in valid)
+    k = len(idxs)
+    best_pos = 0
+    best_score = (-1, 0.0)
+    for pos in range(k):
+        nxt_idx = idxs[(pos + 1) % k]
+        gap = (nxt_idx - idxs[pos]) % 12
+        nxt_month = MONTH_ORDER[nxt_idx]
+        # Larger clockwise gap -> nxt_month is oldest; break ties using oldest timestamp
+        score = (gap, -_month_ts(nxt_month))
+        if score > best_score:
+            best_score = score
+            best_pos = pos
+
+    ordered_valid = [MONTH_ORDER[idxs[(best_pos + 1 + offset) % k]] for offset in range(k)]
+    return others + ordered_valid
+
+
+def enforce_rolling_3_months(platform, report_type='SALE', current_month=None):
     """
     Ensures maximum 3 active month folders exist for a report_type + platform.
     If 4th month arrives, automatically deletes the oldest month folder
-    both locally and in Google Drive.
+    from local storage, tax_sync_manifest.json, AND Google Drive (GAS / Drive API).
     """
+    global _last_tax_drive_sync_ts
     rt = normalize_report_type(report_type)
     platform = normalize_platform(platform)
+    protected = normalize_month(current_month) if current_month else None
     plat_dir = os.path.join(TAX_STORAGE_DIR, rt, platform)
-    if not os.path.exists(plat_dir):
-        return
 
-    # List all subfolders that are months
-    month_dirs = [d for d in os.listdir(plat_dir) if os.path.isdir(os.path.join(plat_dir, d))]
+    manifest = load_sync_manifest()
+    months_set = set()
 
-    if len(month_dirs) <= 3:
-        return
+    if os.path.exists(plat_dir):
+        for d in os.listdir(plat_dir):
+            if os.path.isdir(os.path.join(plat_dir, d)) and not d.startswith('.'):
+                months_set.add(normalize_month(d))
 
-    # Sort so oldest is first
-    month_dirs.sort(key=lambda m: os.path.getmtime(os.path.join(plat_dir, m)))
+    prefix = f"{rt}/{platform}/"
+    for k in manifest.keys():
+        if k.startswith(prefix):
+            parts = k.split('/')
+            if len(parts) >= 4 and parts[2]:
+                months_set.add(normalize_month(parts[2]))
 
-    # Drive parent folder for report_type -> platform
+    if protected:
+        months_set.add(protected)
+
+    if len(months_set) <= 3:
+        return []
+
+    ordered_months = _sort_months_oldest_first(
+        months_set, plat_dir=plat_dir, manifest=manifest, rt=rt, platform=platform
+    )
+
+    to_delete = []
+    remaining_count = len(ordered_months)
+    for cand in ordered_months:
+        if remaining_count <= 3:
+            break
+        if protected and cand == protected:
+            continue
+        to_delete.append(cand)
+        remaining_count -= 1
+
+    if not to_delete:
+        return []
+
+    cfg = load_tax_config()
+    gas_url = (cfg.get('gas_url') or '').strip()
+    root_id = (cfg.get('folder_id') or gdrive.root_folder_id or '').strip()
+
     drive_plat_fid = None
-    if gdrive.is_connected and gdrive.root_folder_id:
+    if not gas_url and gdrive.is_connected and gdrive.root_folder_id:
         drive_rt_fid = gdrive.get_or_create_folder(rt.title())
         if drive_rt_fid:
             drive_plat_fid = gdrive.get_or_create_folder(platform, drive_rt_fid)
 
-    # Delete oldest until 3 remain
-    while len(month_dirs) > 3:
-        oldest_month = month_dirs.pop(0)
+    pruned_months = []
+    for oldest_month in to_delete:
         oldest_path = os.path.join(plat_dir, oldest_month)
-        try:
-            shutil.rmtree(oldest_path, ignore_errors=True)
-            print(f"Rolling cleanup: Deleted oldest local month folder '{oldest_month}' for {rt}/{platform}")
-        except Exception as e:
-            print(f"Error removing local folder {oldest_path}: {e}")
-
-        # Delete in Google Drive as well
-        if drive_plat_fid:
+        if os.path.exists(oldest_path):
             try:
-                gdrive.delete_folder(oldest_month, drive_plat_fid)
-                print(f"Rolling cleanup: Deleted Drive month folder '{oldest_month}' for {rt}/{platform}")
+                safe_rmtree(oldest_path)
+                print(f"Rolling cleanup: Deleted oldest local month folder '{oldest_month}' for {rt}/{platform}")
+            except Exception as e:
+                print(f"Error removing local folder {oldest_path}: {e}")
+
+        remove_from_sync_manifest(platform, oldest_month, report_type=rt)
+
+        # Delete in Google Drive as well (GAS Web App or Service Account API)
+        if gas_url:
+            try:
+                gas_res = delete_all_in_gas(
+                    gas_url, platform, oldest_month,
+                    include_old=True, root_folder_id=root_id, report_type=rt
+                )
+                print(f"Rolling cleanup (GAS): Deleted Drive month '{oldest_month}' for {rt}/{platform} -> {gas_res}")
+            except Exception as e:
+                print(f"Error deleting GAS Drive month {oldest_month}: {e}")
+        elif drive_plat_fid:
+            try:
+                month_fid = gdrive.get_or_create_folder(oldest_month, drive_plat_fid)
+                if month_fid:
+                    gdrive.empty_or_delete_folder(month_fid)
+                    print(f"Rolling cleanup: Deleted Drive month folder '{oldest_month}' for {rt}/{platform}")
             except Exception as e:
                 print(f"Error deleting Drive folder {oldest_month}: {e}")
+
+        pruned_months.append(oldest_month)
+
+    if pruned_months:
+        _last_tax_drive_sync_ts = 0.0
+
+    return pruned_months
 
 
 def handle_file_save_and_archive(platform, month, target_filename, temp_src_path, party_code, report_type='SALE'):
@@ -1153,8 +1267,8 @@ def handle_file_save_and_archive(platform, month, target_filename, temp_src_path
     # Mark newly uploaded file as pending sync (RED status) with its accurate party_code
     mark_file_unsynced(platform, month, target_filename, is_old=False, party_code=party_code, report_type=rt)
 
-    # Enforce 3-month rolling policy for this report_type + platform
-    enforce_rolling_3_months(platform, report_type=rt)
+    # Enforce 3-month rolling policy for this report_type + platform (local + Google Drive)
+    enforce_rolling_3_months(platform, report_type=rt, current_month=month)
 
     return {
         'filename': target_filename,
