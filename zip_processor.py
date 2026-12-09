@@ -156,7 +156,7 @@ def restore_registry_from_drive():
         'root_folder_id': cfg.get('folder_id')
     }
     try:
-        res = requests.post(cfg['gas_url'], json=payload, timeout=8)
+        res = requests.post(cfg['gas_url'], json=payload, timeout=25)
         resp_data = res.json()
         _drive_boot_synced = True
         if resp_data.get('success'):

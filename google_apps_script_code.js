@@ -387,6 +387,21 @@ function doPost(e) {
 
     if (action === 'zip_get_registry') {
       var zipStorageFolder = getOrCreateZipStorageFolder(rootFolder);
+      if (!data.force_rebuild) {
+        var fastRegFiles = zipStorageFolder.getFilesByName('registry.json');
+        while (fastRegFiles.hasNext()) {
+          var frf = fastRegFiles.next();
+          if (!frf.isTrashed()) {
+            try {
+              var fastReg = JSON.parse(frf.getBlob().getDataAsString());
+              if (fastReg && fastReg.platforms) {
+                return jsonResponse({ success: true, registry: fastReg, fast_path: true });
+              }
+            } catch (e) {}
+            break;
+          }
+        }
+      }
       var syncedReg = buildAndSyncZipRegistryFromDrive(zipStorageFolder);
       return jsonResponse({ success: true, registry: syncedReg });
     }
