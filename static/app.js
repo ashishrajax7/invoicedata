@@ -1866,7 +1866,13 @@ async function uploadPlatformZip(slotType, file) {
             method: 'POST',
             body: formData
         });
-        const result = await res.json();
+        const rawText = await res.text();
+        let result;
+        try {
+            result = JSON.parse(rawText);
+        } catch (parseErr) {
+            throw new Error(`Server returned HTTP ${res.status} (${res.statusText || 'Error'})`);
+        }
         
         if (result.success) {
             setStatusHtml(`<span class="text-emerald-600 font-bold flex items-center gap-1"><i class="fa-solid fa-check"></i> ${escapeHtml(result.message)}</span>`);

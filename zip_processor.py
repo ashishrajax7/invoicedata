@@ -460,8 +460,12 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
             m = re.match(r'^(\d+|[A-Za-z0-9]+)', p)
             if m:
                 cand = m.group(1)
-                # Ignore non-party generic names like 'processed', 'bundle', 'order'
-                if not any(k in cand.lower() for k in ['process', 'bundle', 'order', 'report', 'summary', 'detail']):
+                # Ignore non-party generic/wrapper folder names
+                cand_lower = cand.lower()
+                if (
+                    not any(k in cand_lower for k in ['process', 'bundle', 'order', 'report', 'summary', 'detail'])
+                    and cand_lower not in {'ajio', 'myntra', 'flipkart', 'fk', 'od', 'pr', 'zip', 'invoice', 'invoices', 'data', 'files', 'file', 'upload', 'folder', 'new', 'all', 'output', 'export'}
+                ):
                     folder_party_code = cand
                     break
 
@@ -804,16 +808,17 @@ def handle_zip_upload(platform, zip_type, file_storage):
     """
     Main dispatcher for uploaded ZIP files with automatic platform bifurcation
     """
-    clean_expired_zip_data()
-    zip_type_clean = zip_type.strip().lower()
-    
+    clean_expired_zip_data(skip_drive_restore=True)
+    zip_type_clean = (zip_type or 'order').strip().lower()
+    safe_zip_name = os.path.basename(file_storage.filename or 'upload.zip')
+
     with tempfile.TemporaryDirectory() as tmp_dir:
-        temp_zip_path = os.path.join(tmp_dir, file_storage.filename)
+        temp_zip_path = os.path.join(tmp_dir, safe_zip_name)
         file_storage.save(temp_zip_path)
-        
+
         extract_dir = os.path.join(tmp_dir, 'extracted')
         os.makedirs(extract_dir, exist_ok=True)
-        
+
         try:
             with zipfile.ZipFile(temp_zip_path, 'r') as zf:
                 zf.extractall(extract_dir)
@@ -821,14 +826,14 @@ def handle_zip_upload(platform, zip_type, file_storage):
             return {'success': False, 'error': f"Failed to extract ZIP: {str(e)}"}
 
         # Auto-bifurcate platform based on ZIP contents and filename
-        platform = detect_platform_from_zip_contents(file_storage.filename, extract_dir, default_platform=platform)
-            
+        platform = detect_platform_from_zip_contents(safe_zip_name, extract_dir, default_platform=platform)
+
         if 'order' in zip_type_clean or 'od' in zip_type_clean:
-            return process_order_zip(platform, extract_dir, original_zip_name=file_storage.filename)
+            return process_order_zip(platform, extract_dir, original_zip_name=safe_zip_name)
         elif 'detail' in zip_type_clean:
-            return process_details_or_summary_zip(platform, 'details', extract_dir, original_zip_name=file_storage.filename)
+            return process_details_or_summary_zip(platform, 'details', extract_dir, original_zip_name=safe_zip_name)
         elif 'sum' in zip_type_clean:
-            return process_details_or_summary_zip(platform, 'summary', extract_dir, original_zip_name=file_storage.filename)
+            return process_details_or_summary_zip(platform, 'summary', extract_dir, original_zip_name=safe_zip_name)
         else:
             return {'success': False, 'error': f"Unknown ZIP type: {zip_type}. Must be 'order', 'details', or 'summary'."}
 
@@ -1202,7 +1207,7 @@ def _party_entry_has_files(pentry):
     return any(bool(pentry.get(k)) for k in ('order_file', 'od_file', 'pr_file', 'two_more_invoice', 'details_file', 'summary_file'))
 
 
-def clean_expired_zip_data(expiry_hours=None, force=False):
+def clean_expired_zip_data(expiry_hours=None, force=False, skip_drive_restore=False):
     """
     Cleans up expired party folders (> 9 hours) and empty party folders locally and on Google Drive.
     Protects active data from being deleted on server startup or when waking up from sleep mode.
@@ -1223,7 +1228,7 @@ def clean_expired_zip_data(expiry_hours=None, force=False):
     freed_bytes = 0
 
     init_zip_storage()
-    registry = load_registry()
+    registry = load_registry(auto_restore=not skip_drive_restore)
     modified = False
 
     # 1. Clean expired or empty parties from registry and on-disk platform directories

@@ -20,6 +20,7 @@ import io
 import base64
 import requests
 import threading
+import concurrent.futures
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
@@ -2013,6 +2014,11 @@ def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
     manifest = load_sync_manifest()
     files_added = 0
     added_names = set()
+    drive_downloads = []
+
+    out_dir = os.path.dirname(output_zip_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
 
     with zipfile.ZipFile(output_zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
         # 1. Add any local files
@@ -2024,7 +2030,7 @@ def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
                     added_names.add(fname)
                     files_added += 1
 
-        # 2. Add files recorded in manifest (Google Drive) that aren't on local disk
+        # 2. Collect files recorded in manifest (Google Drive) that aren't on local disk
         for sync_key, s_info in manifest.items():
             parsed = _parse_sync_key(sync_key)
             if not parsed:
@@ -2034,15 +2040,29 @@ def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
                 if fname not in added_names:
                     d_id = s_info.get('drive_file_id')
                     if d_id:
-                        try:
-                            d_url = f"https://drive.google.com/uc?export=download&id={d_id}"
-                            r = requests.get(d_url, timeout=25)
-                            if r.status_code == 200 and len(r.content) > 0:
-                                zf.writestr(fname, r.content)
-                                added_names.add(fname)
-                                files_added += 1
-                        except Exception as ex:
-                            print(f"Error fetching file from Drive for zip ({fname}): {ex}")
+                        added_names.add(fname)
+                        drive_downloads.append((fname, d_id))
+
+        # 3. Download missing files from Google Drive in parallel to avoid worker timeouts
+        if drive_downloads:
+            session = requests.Session()
+            def _fetch_drive_file(item):
+                fname, d_id = item
+                d_url = f"https://drive.google.com/uc?export=download&id={d_id}"
+                try:
+                    r = session.get(d_url, timeout=15)
+                    if r.status_code == 200 and len(r.content) > 0:
+                        return fname, r.content
+                except Exception as ex:
+                    print(f"Error fetching file from Drive for zip ({fname}): {ex}")
+                return fname, None
+
+            workers = min(10, len(drive_downloads))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for fname, content in pool.map(_fetch_drive_file, drive_downloads):
+                    if content is not None:
+                        zf.writestr(fname, content)
+                        files_added += 1
 
     return files_added > 0
 

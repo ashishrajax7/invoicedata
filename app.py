@@ -678,8 +678,11 @@ def upload_zip_bundle():
     if not file.filename.lower().endswith('.zip'):
         return jsonify({'success': False, 'error': 'Selected file must be a .zip file'}), 400
         
-    res = zip_processor.handle_zip_upload(platform, zip_type, file)
-    return jsonify(res)
+    try:
+        res = zip_processor.handle_zip_upload(platform, zip_type, file)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'ZIP upload failed: {str(e)}'}), 500
 
 @app.route('/api/zip/status', methods=['GET'])
 def get_zip_status():
@@ -794,16 +797,18 @@ def get_tax_data():
     data = tax_processor.get_all_tax_data(sync_drive=True, force_drive_sync=force)
     return jsonify({'success': True, 'data': data})
 
-@app.route('/api/tax/download/<report_type>/<platform>/<month>/<path:filename>', methods=['GET'])
-@app.route('/api/tax/download/<platform>/<month>/<path:filename>', methods=['GET'], defaults={'report_type': 'SALE'})
-def download_tax_file(report_type, platform, month, filename):
+def _serve_tax_file(report_type, platform, month, filename):
     rt = tax_processor.normalize_report_type(report_type)
     p = tax_processor.normalize_platform(platform)
     m = tax_processor.normalize_month(month)
     safe_file = os.path.basename(filename)
-    is_old = ('/old/' in request.path or filename.startswith('old/'))
+    is_old = (
+        '/old/' in request.path
+        or filename.startswith('old/')
+        or request.args.get('is_old', '').lower() in ('1', 'true', 'yes')
+    )
     month_dir = tax_processor.get_tax_month_dir(p, m, report_type=rt)
-    
+
     if is_old:
         target_path = os.path.join(month_dir, 'old', safe_file)
         sync_key = tax_processor.get_file_sync_key(p, m, safe_file, is_old=True, report_type=rt)
@@ -827,18 +832,28 @@ def download_tax_file(report_type, platform, month, filename):
 
     return jsonify({'error': 'File not found'}), 404
 
-@app.route('/api/tax/download_zip/<report_type>/<platform>/<month>', methods=['GET'])
-@app.route('/api/tax/download_zip/<platform>/<month>', methods=['GET'], defaults={'report_type': 'SALE'})
-def download_tax_month_zip(report_type, platform, month):
+@app.route('/api/tax/download/<report_type>/<platform>/<month>/<path:filename>', methods=['GET'])
+def download_tax_file(report_type, platform, month, filename):
+    return _serve_tax_file(report_type, platform, month, filename)
+
+@app.route('/api/tax/download/<platform>/<month>/<path:filename>', methods=['GET'])
+def download_tax_file_legacy(platform, month, filename):
+    return _serve_tax_file('SALE', platform, month, filename)
+
+def _serve_tax_month_zip(report_type, platform, month):
     rt = tax_processor.normalize_report_type(report_type)
     p = tax_processor.normalize_platform(platform)
     m = tax_processor.normalize_month(month)
-    
+
     temp_zip = os.path.join(tax_processor.TAX_STORAGE_DIR, f"{rt}_{p}_{m}_tax_reports.zip")
-    success = tax_processor.export_month_as_zip(p, m, temp_zip, report_type=rt)
+    try:
+        success = tax_processor.export_month_as_zip(p, m, temp_zip, report_type=rt)
+    except Exception as e:
+        return jsonify({'error': f'Failed to generate tax ZIP: {str(e)}'}), 500
+
     if not success or not os.path.exists(temp_zip):
         return jsonify({'error': f'No files found for {rt} / {p} in {m}'}), 404
-        
+
     @after_this_request
     def remove_zip(response):
         try:
@@ -847,8 +862,16 @@ def download_tax_month_zip(report_type, platform, month):
         except Exception:
             pass
         return response
-        
+
     return send_file(temp_zip, as_attachment=True, download_name=f"{rt}_{p}_{m.upper()}_TaxReports.zip")
+
+@app.route('/api/tax/download_zip/<report_type>/<platform>/<month>', methods=['GET'])
+def download_tax_month_zip(report_type, platform, month):
+    return _serve_tax_month_zip(report_type, platform, month)
+
+@app.route('/api/tax/download_zip/<platform>/<month>', methods=['GET'])
+def download_tax_month_zip_legacy(platform, month):
+    return _serve_tax_month_zip('SALE', platform, month)
 
 @app.route('/api/tax/rename', methods=['POST'])
 def rename_tax_file_route():

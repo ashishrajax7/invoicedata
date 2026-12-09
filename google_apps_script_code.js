@@ -1118,7 +1118,10 @@ function buildAndSyncZipRegistryFromDrive(zipStorageFolder) {
  */
 function cleanupExpiredZipFiles(optRootFolder) {
   var rootFolderId = '1aFmrWvPx-0QHkIkhieB-a9F2r9Zi8OOu';
-  var rootFolder = optRootFolder || DriveApp.getFolderById(rootFolderId);
+  // Time-based triggers pass an event object as the first argument; only use optRootFolder if it is a Drive Folder.
+  var rootFolder = (optRootFolder && typeof optRootFolder.getFoldersByName === 'function')
+    ? optRootFolder
+    : DriveApp.getFolderById(rootFolderId);
   var zipStorageFolder = findFolder(rootFolder, 'ZIP_STORAGE', false);
   if (!zipStorageFolder) {
     return 0;
