@@ -1794,6 +1794,7 @@ async function loadZipStatus(showToastMsg = false) {
             populatePartySelectorDropdown();
             renderZipRegistryTable();
             renderAllSheets(); // re-render checklist cards with zip badges
+            loadB2UsageStats(false);
             
             if (showToastMsg) showToast(`ZIP status loaded (${zipStatusData.total_parties} parties across platforms)`, 'success');
         }
@@ -3430,6 +3431,70 @@ async function downloadActiveMonthZip() {
             percent: 0
         });
         showToast('Network error starting ZIP worker', 'error');
+    }
+}
+
+function formatBytesSmart(bytes) {
+    const b = Number(bytes || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${b} B`;
+}
+
+function openB2UsageModal() {
+    const modal = document.getElementById('b2UsageModal');
+    if (modal) modal.classList.remove('hidden');
+    loadB2UsageStats(false);
+}
+
+function closeB2UsageModal() {
+    const modal = document.getElementById('b2UsageModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function loadB2UsageStats(showToastMsg = false) {
+    try {
+        const res = await fetch('/api/zip/b2_usage');
+        const data = await res.json();
+        if (!data.success) return;
+
+        const miniBadge = document.getElementById('b2HeaderMiniBadge');
+        if (miniBadge) {
+            miniBadge.textContent = `${formatBytesSmart(data.storage_bytes)} / 10 GB`;
+        }
+
+        const bucketEl = document.getElementById('b2ModalBucketLabel');
+        if (bucketEl) bucketEl.textContent = data.bucket || 'invoicedata-zip-storage';
+
+        const stPctEl = document.getElementById('b2ModalStoragePct');
+        const stBarEl = document.getElementById('b2ModalStorageBar');
+        const stTxtEl = document.getElementById('b2ModalStorageText');
+        const stFilesEl = document.getElementById('b2ModalFilesCount');
+        if (stPctEl) stPctEl.textContent = `${data.storage_percent}%`;
+        if (stBarEl) stBarEl.style.width = `${Math.max(1, data.storage_percent)}%`;
+        if (stTxtEl) stTxtEl.textContent = `${formatBytesSmart(data.storage_bytes)} / 10 GB`;
+        if (stFilesEl) stFilesEl.textContent = `${data.total_objects || 0} files`;
+
+        const dyPctEl = document.getElementById('b2ModalDailyPct');
+        const dyBarEl = document.getElementById('b2ModalDailyBar');
+        const dyTxtEl = document.getElementById('b2ModalDailyText');
+        const dyReqEl = document.getElementById('b2ModalDailyReqs');
+        if (dyPctEl) dyPctEl.textContent = `${data.daily_percent}%`;
+        if (dyBarEl) dyBarEl.style.width = `${data.daily_download_bytes > 0 ? Math.max(1, data.daily_percent) : 0}%`;
+        if (dyTxtEl) dyTxtEl.textContent = `${formatBytesSmart(data.daily_download_bytes)} / 1 GB`;
+        if (dyReqEl) dyReqEl.textContent = `${data.daily_download_requests || 0} downloads (${data.date_utc || 'UTC'})`;
+
+        const statusEl = document.getElementById('b2ModalStatusBadge');
+        if (statusEl) {
+            statusEl.innerHTML = data.b2_enabled
+                ? `<span class="text-emerald-600"><i class="fa-solid fa-circle-check"></i> Backblaze B2 Connected</span>`
+                : `<span class="text-amber-600"><i class="fa-solid fa-circle-info"></i> Local Estimate (Set B2 Keys on Render)</span>`;
+        }
+
+        if (showToastMsg) showToast('B2 usage refreshed', 'success');
+    } catch (e) {
+        console.error('Error loading B2 usage:', e);
     }
 }
 

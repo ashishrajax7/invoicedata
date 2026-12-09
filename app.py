@@ -774,6 +774,14 @@ def sync_zip_drive():
     res = zip_processor.sync_all_from_drive()
     return jsonify(res)
 
+@app.route('/api/zip/b2_usage', methods=['GET'])
+def get_b2_usage_route():
+    try:
+        stats = zip_processor.get_b2_usage_stats()
+        return jsonify(stats)
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 # ==========================================
 # 📊 TAX REPORT API ENDPOINTS (AJIO, MYNTRA, FLIPKART)
 # ==========================================

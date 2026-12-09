@@ -31,6 +31,9 @@ _registry_cache = None
 _drive_boot_synced = False
 _b2_client = None
 _b2_lock = threading.Lock()
+_b2_usage_lock = threading.Lock()
+B2_USAGE_FILE = os.path.join(ZIP_STORAGE_DIR, 'b2_usage.json')
+_b2_daily_usage = None
 
 
 def _get_b2_settings():
@@ -92,6 +95,131 @@ def _b2_delete_prefix(prefix):
     except Exception as e:
         print(f"B2 delete prefix error ({prefix}): {e}")
         return False
+
+
+def _utc_date_str():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+
+def _load_b2_daily_usage():
+    global _b2_daily_usage
+    today = _utc_date_str()
+    with _b2_usage_lock:
+        if _b2_daily_usage and _b2_daily_usage.get('date') == today:
+            return dict(_b2_daily_usage)
+        data = None
+        if os.path.exists(B2_USAGE_FILE):
+            try:
+                with open(B2_USAGE_FILE, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                    if isinstance(d, dict) and d.get('date') == today:
+                        data = d
+            except Exception:
+                pass
+        if data is None and _b2_enabled():
+            try:
+                client, bucket = _get_b2_client()
+                resp = client.get_object(Bucket=bucket, Key='zip_storage/b2_usage.json')
+                d = json.loads(resp['Body'].read().decode('utf-8'))
+                if isinstance(d, dict) and d.get('date') == today:
+                    data = d
+            except Exception:
+                pass
+        if data is None:
+            data = {'date': today, 'bytes': 0, 'requests': 0}
+        _b2_daily_usage = data
+        return dict(data)
+
+
+def _record_b2_download(bytes_count):
+    global _b2_daily_usage
+    if not bytes_count or bytes_count <= 0:
+        return
+    today = _utc_date_str()
+    with _b2_usage_lock:
+        usage = _load_b2_daily_usage()
+        if usage.get('date') != today:
+            usage = {'date': today, 'bytes': 0, 'requests': 0}
+        usage['bytes'] = int(usage.get('bytes', 0)) + int(bytes_count)
+        usage['requests'] = int(usage.get('requests', 0)) + 1
+        _b2_daily_usage = usage
+        try:
+            os.makedirs(ZIP_STORAGE_DIR, exist_ok=True)
+            with open(B2_USAGE_FILE, 'w', encoding='utf-8') as f:
+                json.dump(usage, f)
+        except Exception:
+            pass
+        snapshot = dict(usage)
+
+    if _b2_enabled():
+        def _sync_usage():
+            try:
+                client, bucket = _get_b2_client()
+                client.put_object(
+                    Bucket=bucket,
+                    Key='zip_storage/b2_usage.json',
+                    Body=json.dumps(snapshot).encode('utf-8'),
+                    ContentType='application/json'
+                )
+            except Exception:
+                pass
+        threading.Thread(target=_sync_usage, daemon=True).start()
+
+
+def get_b2_usage_stats():
+    """
+    Returns Backblaze B2 bucket storage usage (out of 10 GB) and daily download usage (out of 1 GB/day).
+    """
+    storage_limit_bytes = 10 * 1024 * 1024 * 1024  # 10 GB
+    daily_limit_bytes = 1 * 1024 * 1024 * 1024     # 1 GB / day
+    usage = _load_b2_daily_usage()
+    daily_bytes = int(usage.get('bytes', 0))
+    daily_requests = int(usage.get('requests', 0))
+
+    storage_bytes = 0
+    total_objects = 0
+    b2_active = _b2_enabled()
+    _, _, bucket, endpoint = _get_b2_settings()
+
+    if b2_active:
+        try:
+            client, bkt = _get_b2_client()
+            paginator = client.get_paginator('list_objects_v2')
+            for page in paginator.paginate(Bucket=bkt):
+                for obj in page.get('Contents', []):
+                    storage_bytes += int(obj.get('Size', 0))
+                    total_objects += 1
+        except Exception as e:
+            print(f"B2 usage stats error: {e}")
+    else:
+        reg = load_registry(auto_restore=False)
+        for p in VALID_PLATFORMS:
+            parties = reg.get('platforms', {}).get(p, {}).get('parties', {})
+            for pe in parties.values():
+                for k in ('od_file', 'pr_file', 'two_more_invoice', 'details_file', 'summary_file'):
+                    m = pe.get(k)
+                    if isinstance(m, dict) and m.get('size'):
+                        storage_bytes += int(m['size'])
+                        total_objects += 1
+
+    storage_pct = min(100.0, round((storage_bytes / storage_limit_bytes) * 100, 2))
+    daily_pct = min(100.0, round((daily_bytes / daily_limit_bytes) * 100, 2))
+
+    return {
+        'success': True,
+        'b2_enabled': b2_active,
+        'bucket': bucket,
+        'endpoint': endpoint,
+        'storage_bytes': storage_bytes,
+        'storage_limit_bytes': storage_limit_bytes,
+        'storage_percent': storage_pct,
+        'total_objects': total_objects,
+        'daily_download_bytes': daily_bytes,
+        'daily_download_requests': daily_requests,
+        'daily_limit_bytes': daily_limit_bytes,
+        'daily_percent': daily_pct,
+        'date_utc': usage.get('date', _utc_date_str())
+    }
 
 
 def _utc_now():
@@ -205,7 +333,9 @@ def restore_registry_from_drive():
     try:
         client, bucket = _get_b2_client()
         resp = client.get_object(Bucket=bucket, Key='zip_storage/registry.json')
-        reg = json.loads(resp['Body'].read().decode('utf-8'))
+        raw_bytes = resp['Body'].read()
+        _record_b2_download(len(raw_bytes))
+        reg = json.loads(raw_bytes.decode('utf-8'))
         _drive_boot_synced = True
         if isinstance(reg, dict) and 'platforms' in reg:
             reg = _normalize_registry_shape(reg)
@@ -229,6 +359,7 @@ def download_file_from_drive(platform, party_code, category, filename, save_path
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
         client.download_file(bucket, key, save_path)
         if os.path.exists(save_path) and os.path.getsize(save_path) > 0:
+            _record_b2_download(os.path.getsize(save_path))
             return True
     except Exception as e:
         print(f"Error downloading {filename} from Backblaze B2: {e}")
