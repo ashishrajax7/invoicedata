@@ -3229,7 +3229,7 @@ function renderTaxZipWidget(opts) {
         if (dlBtn) {
             dlBtn.disabled = false;
             dlBtn.classList.remove('opacity-60', 'cursor-not-allowed');
-            dlBtn.innerHTML = `<i class="fa-solid fa-download"></i> <span>Download ZIP (${escapeHtml(opts.filename || 'Ready')})</span>`;
+            dlBtn.innerHTML = `<i class="fa-solid fa-download text-[10px]"></i> <span>Download</span>`;
         }
         if (iconEl) iconEl.className = 'fa-solid fa-circle-check text-base text-emerald-400';
     } else if (opts.mode === 'downloaded') {
@@ -3238,7 +3238,7 @@ function renderTaxZipWidget(opts) {
         if (dlBtn) {
             dlBtn.disabled = true;
             dlBtn.classList.add('opacity-60', 'cursor-not-allowed');
-            dlBtn.innerHTML = `<i class="fa-solid fa-check-double"></i> <span>Downloaded!</span>`;
+            dlBtn.innerHTML = `<i class="fa-solid fa-check text-[10px]"></i> <span>Downloaded</span>`;
         }
         if (iconEl) iconEl.className = 'fa-solid fa-check-double text-base text-emerald-400';
     } else if (opts.mode === 'error') {
