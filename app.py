@@ -1036,7 +1036,7 @@ def cancel_tax_sync():
 
 # Startup check of expired files (respects full 9-hour expiry)
 try:
-    zip_processor.clean_expired_zip_data(force=False)
+    zip_processor.clean_expired_zip_data(force=False, skip_drive_restore=True)
 except Exception as _startup_clean_err:
     print(f"Startup zip cleanup note: {_startup_clean_err}")
 

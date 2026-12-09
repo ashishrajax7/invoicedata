@@ -157,7 +157,7 @@ def restore_registry_from_drive():
     }
     for attempt in range(2):
         try:
-            res = requests.post(cfg['gas_url'], json=payload, timeout=45)
+            res = requests.post(cfg['gas_url'], json=payload, timeout=15)
             resp_data = res.json()
             if resp_data.get('success'):
                 _drive_boot_synced = True
@@ -295,7 +295,7 @@ def background_sync_to_drive(files_to_sync, registry_snapshot):
         # Save registry metadata immediately so Drive stays in sync even before uploads finish
         sync_registry_to_drive(snapshot)
         if items:
-            workers = min(5, len(items))
+            workers = min(2, len(items))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 list(pool.map(_upload_one, items))
         # Re-read latest local registry so concurrent ZIP uploads don't overwrite each other
@@ -441,7 +441,7 @@ def process_order_zip(platform, extract_dir, original_zip_name=''):
     - PR files are retained as backward compatibility fallback
     """
     platform = normalize_platform(platform)
-    registry = load_registry()
+    registry = load_registry(auto_restore=False)
     p_data = registry['platforms'][platform]
     
     extracted_parties = {}
@@ -651,8 +651,8 @@ def process_details_or_summary_zip(platform, zip_type, extract_dir, original_zip
     """
     platform = normalize_platform(platform)
     zip_type = 'details' if 'detail' in zip_type.lower() else 'summary'
-    
-    registry = load_registry()
+
+    registry = load_registry(auto_restore=False)
     p_data = registry['platforms'][platform]
     
     saved_count = 0
@@ -821,7 +821,17 @@ def handle_zip_upload(platform, zip_type, file_storage):
 
         try:
             with zipfile.ZipFile(temp_zip_path, 'r') as zf:
-                zf.extractall(extract_dir)
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    if '__MACOSX' in member.filename:
+                        continue
+                    base_name = os.path.basename(member.filename)
+                    if not base_name or base_name.startswith('~$') or base_name.startswith('.'):
+                        continue
+                    if not base_name.lower().endswith(('.xlsx', '.xls', '.csv', '.pdf')):
+                        continue
+                    zf.extract(member, extract_dir)
         except Exception as e:
             return {'success': False, 'error': f"Failed to extract ZIP: {str(e)}"}
 
