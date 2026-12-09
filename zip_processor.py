@@ -31,7 +31,7 @@ _registry_cache = None
 _drive_boot_synced = False
 _b2_client = None
 _b2_lock = threading.Lock()
-_b2_usage_lock = threading.Lock()
+_b2_usage_lock = threading.RLock()
 B2_USAGE_FILE = os.path.join(ZIP_STORAGE_DIR, 'b2_usage.json')
 _b2_daily_usage = None
 
