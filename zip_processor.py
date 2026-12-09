@@ -13,6 +13,13 @@ import requests
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
+try:
+    import boto3
+    from botocore.config import Config as BotoConfig
+    BOTO3_AVAILABLE = True
+except ImportError:
+    BOTO3_AVAILABLE = False
+
 ZIP_STORAGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'zip_storage')
 REGISTRY_FILE = os.path.join(ZIP_STORAGE_DIR, 'registry.json')
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tax_config.json')
@@ -20,7 +27,71 @@ VALID_PLATFORMS = ['AJIO', 'MYNTRA', 'FLIPKART']
 ZIP_EXPIRY_HOURS = float(os.environ.get('ZIP_EXPIRY_HOURS', 9.0))
 _last_cleanup_timestamp = 0.0
 _registry_lock = threading.RLock()
+_registry_cache = None
 _drive_boot_synced = False
+_b2_client = None
+_b2_lock = threading.Lock()
+
+
+def _get_b2_settings():
+    key_id = (os.environ.get('B2_KEY_ID') or '').strip()
+    app_key = (os.environ.get('B2_APP_KEY') or os.environ.get('B2_APPLICATION_KEY') or '').strip()
+    bucket = (os.environ.get('B2_BUCKET') or os.environ.get('B2_BUCKET_NAME') or 'invoicedata-zip-storage').strip()
+    endpoint = (os.environ.get('B2_ENDPOINT') or 'https://s3.us-east-005.backblazeb2.com').strip()
+    if endpoint and not endpoint.startswith('http'):
+        endpoint = 'https://' + endpoint
+    return key_id, app_key, bucket, endpoint
+
+
+def _b2_enabled():
+    if not BOTO3_AVAILABLE:
+        return False
+    key_id, app_key, bucket, endpoint = _get_b2_settings()
+    return bool(key_id and app_key and bucket and endpoint)
+
+
+def _get_b2_client():
+    global _b2_client
+    if not _b2_enabled():
+        return None, None
+    key_id, app_key, bucket, endpoint = _get_b2_settings()
+    with _b2_lock:
+        if _b2_client is None:
+            _b2_client = boto3.client(
+                's3',
+                endpoint_url=endpoint,
+                aws_access_key_id=key_id,
+                aws_secret_access_key=app_key,
+                config=BotoConfig(
+                    signature_version='s3v4',
+                    connect_timeout=8,
+                    read_timeout=20,
+                    retries={'max_attempts': 2}
+                )
+            )
+    return _b2_client, bucket
+
+
+def _b2_key(platform, party_code, category, filename):
+    return f"zip_storage/{normalize_platform(platform)}/{str(party_code).strip()}/{category}/{filename}"
+
+
+def _b2_delete_prefix(prefix):
+    client, bucket = _get_b2_client()
+    if not client:
+        return False
+    try:
+        paginator = client.get_paginator('list_objects_v2')
+        deleted = 0
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            objs = [{'Key': obj['Key']} for obj in page.get('Contents', [])]
+            if objs:
+                client.delete_objects(Bucket=bucket, Delete={'Objects': objs})
+                deleted += len(objs)
+        return True
+    except Exception as e:
+        print(f"B2 delete prefix error ({prefix}): {e}")
+        return False
 
 
 def _utc_now():
@@ -93,8 +164,20 @@ def get_drive_config():
 
 def sync_upload_file_to_drive(platform, party_code, category, filename, local_path):
     """
-    Uploads an individual extracted file to Google Drive under ZIP_STORAGE folder
+    Uploads an individual extracted file to Backblaze B2 (if configured) or Google Drive under ZIP_STORAGE folder
     """
+    if _b2_enabled():
+        try:
+            if not os.path.exists(local_path):
+                return None
+            client, bucket = _get_b2_client()
+            key = _b2_key(platform, party_code, category, filename)
+            client.upload_file(local_path, bucket, key)
+            return {'success': True, 'storage': 'b2', 'key': key}
+        except Exception as e:
+            print(f"Error uploading {filename} to Backblaze B2: {e}")
+            return None
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
@@ -125,8 +208,18 @@ def sync_upload_file_to_drive(platform, party_code, category, filename, local_pa
 
 def sync_registry_to_drive(registry_data):
     """
-    Saves the entire ZIP registry to Google Drive for persistent sleep-recovery
+    Saves the entire ZIP registry to Backblaze B2 (if configured) or Google Drive for persistent sleep-recovery
     """
+    if _b2_enabled():
+        try:
+            client, bucket = _get_b2_client()
+            body = json.dumps(registry_data, indent=2).encode('utf-8')
+            client.put_object(Bucket=bucket, Key='zip_storage/registry.json', Body=body, ContentType='application/json')
+            return {'success': True, 'storage': 'b2'}
+        except Exception as e:
+            print(f"Error syncing registry to Backblaze B2: {e}")
+            return None
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
@@ -144,10 +237,25 @@ def sync_registry_to_drive(registry_data):
 
 def restore_registry_from_drive():
     """
-    Restores the ZIP registry from Google Drive when server wakes up from sleep.
-    Also rebuilds from live Drive folders via GAS if registry.json was stale or missing.
+    Restores the ZIP registry from Backblaze B2 (if configured) or Google Drive when server wakes up from sleep.
     """
     global _drive_boot_synced
+    if _b2_enabled():
+        try:
+            client, bucket = _get_b2_client()
+            resp = client.get_object(Bucket=bucket, Key='zip_storage/registry.json')
+            reg = json.loads(resp['Body'].read().decode('utf-8'))
+            _drive_boot_synced = True
+            if isinstance(reg, dict) and 'platforms' in reg:
+                reg = _normalize_registry_shape(reg)
+                if _registry_has_parties(reg):
+                    save_registry(reg, sync_to_drive=False)
+                return reg
+        except Exception as e:
+            _drive_boot_synced = True
+            print(f"Note: Could not restore registry from B2: {e}")
+        return None
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
@@ -173,8 +281,20 @@ def restore_registry_from_drive():
 
 def download_file_from_drive(platform, party_code, category, filename, save_path):
     """
-    Downloads a single file from Google Drive if missing on local disk after server sleep
+    Downloads a single file from Backblaze B2 (if configured) or Google Drive if missing on local disk after server sleep
     """
+    if _b2_enabled():
+        try:
+            client, bucket = _get_b2_client()
+            key = _b2_key(platform, party_code, category, filename)
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            client.download_file(bucket, key, save_path)
+            if os.path.exists(save_path) and os.path.getsize(save_path) > 0:
+                return True
+        except Exception as e:
+            print(f"Error downloading {filename} from Backblaze B2: {e}")
+        return False
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return False
@@ -219,8 +339,17 @@ def ensure_file_on_disk(platform, party_code, category, filename):
 
 def sync_clear_storage_on_drive(platform=None):
     """
-    Clears ZIP storage on Google Drive
+    Clears ZIP storage on Backblaze B2 (if configured) or Google Drive
     """
+    if _b2_enabled():
+        p = (platform or 'ALL').strip().upper()
+        if not p or p == 'ALL':
+            _b2_delete_prefix('zip_storage/')
+            return {'success': True, 'message': 'All B2 ZIP storage cleared'}
+        norm_p = normalize_platform(p)
+        _b2_delete_prefix(f'zip_storage/{norm_p}/')
+        return {'success': True, 'message': f'B2 ZIP storage cleared for {norm_p}'}
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
@@ -238,8 +367,13 @@ def sync_clear_storage_on_drive(platform=None):
 
 def sync_delete_party_on_drive(platform, party_code):
     """
-    Deletes a specific party's files on Google Drive
+    Deletes a specific party's files on Backblaze B2 (if configured) or Google Drive
     """
+    if _b2_enabled():
+        norm_p = normalize_platform(platform)
+        _b2_delete_prefix(f'zip_storage/{norm_p}/{str(party_code).strip()}/')
+        return {'success': True, 'message': f'Party {party_code} deleted from B2'}
+
     cfg = get_drive_config()
     if not cfg.get('enabled') or not cfg.get('gas_url'):
         return None
@@ -366,39 +500,43 @@ def _merge_drive_registry_into_local(local_data, drive_data):
 
 
 def load_registry(auto_restore=True):
-    global _drive_boot_synced
+    global _drive_boot_synced, _registry_cache
     with _registry_lock:
         init_zip_storage()
-        data = None
-        try:
-            with open(REGISTRY_FILE, 'r', encoding='utf-8') as f:
-                data = _normalize_registry_shape(json.load(f))
-        except Exception as e:
-            print(f"Error loading registry: {e}")
-            data = _normalize_registry_shape({})
+        if _registry_cache is not None:
+            data = copy.deepcopy(_registry_cache)
+        else:
+            data = None
+            try:
+                with open(REGISTRY_FILE, 'r', encoding='utf-8') as f:
+                    data = _normalize_registry_shape(json.load(f))
+            except Exception as e:
+                print(f"Error loading registry: {e}")
+                data = _normalize_registry_shape({})
+            _registry_cache = copy.deepcopy(data)
 
         if auto_restore:
             if not _registry_has_parties(data):
                 restored = restore_registry_from_drive()
                 if restored and _registry_has_parties(restored):
+                    _registry_cache = copy.deepcopy(restored)
                     return restored
             elif not _drive_boot_synced:
-                # Re-sync once per process boot without clobbering newer local uploads
                 local_copy = copy.deepcopy(data)
                 restored = restore_registry_from_drive()
                 if restored and _registry_has_parties(restored):
-                    if _merge_drive_registry_into_local(local_copy, restored):
-                        save_registry(local_copy, sync_to_drive=False)
-                    else:
-                        save_registry(local_copy, sync_to_drive=False)
+                    _merge_drive_registry_into_local(local_copy, restored)
+                    save_registry(local_copy, sync_to_drive=False)
                     return local_copy
         return data
 
 
 def save_registry(registry_data, sync_to_drive=False):
+    global _registry_cache
     with _registry_lock:
         init_zip_storage()
         registry_data['last_updated'] = _utc_iso()
+        _registry_cache = copy.deepcopy(registry_data)
         temp_file = REGISTRY_FILE + '.tmp'
         with open(temp_file, 'w', encoding='utf-8') as f:
             json.dump(registry_data, f, indent=2)
@@ -1019,7 +1157,9 @@ def get_all_zip_status():
     """
     Returns full status matrix across all platforms and parties
     """
-    clean_expired_zip_data(skip_drive_restore=True)
+    # Run expiry cleanup in background so status API stays instant (<20ms)
+    if time.time() - _last_cleanup_timestamp >= 60:
+        threading.Thread(target=clean_expired_zip_data, kwargs={'skip_drive_restore': True}, daemon=True).start()
     registry = load_registry()
     out = {
         'platforms': {},
@@ -1080,37 +1220,38 @@ def get_all_zip_status():
 def export_party_as_zip(platform, party_code, output_zip_path):
     """
     Packages all available files of a party into a single downloadable .zip,
-    ensuring files are restored from Google Drive if local disk was wiped.
+    restoring missing files concurrently from B2 / Google Drive.
     """
-    bundle = get_party_bundle(platform, party_code)
+    bundle = get_party_bundle(platform, party_code, skip_cleanup=True)
 
-    def _ensure(category, f_info):
-        if not f_info:
-            return None
+    tasks = []
+    if bundle['has_order_file'] and bundle['order_file']:
+        cat = 'od' if bundle.get('has_od') else 'pr'
+        prefix = bundle.get('order_file_type', 'OD')
+        tasks.append((cat, bundle['order_file'], f"{prefix}_{bundle['order_file']['filename']}"))
+    if bundle['has_two_more_invoice'] and bundle['two_more_invoice']:
+        tasks.append(('two_more_invoice', bundle['two_more_invoice'], f"2MORE_{bundle['two_more_invoice']['filename']}"))
+    if bundle['has_details'] and bundle['details_file']:
+        tasks.append(('details', bundle['details_file'], f"DETAILS_{bundle['details_file']['filename']}"))
+    if bundle['has_summary'] and bundle['summary_file']:
+        tasks.append(('summary', bundle['summary_file'], f"SUMMARY_{bundle['summary_file']['filename']}"))
+
+    def _fetch_file(item):
+        category, f_info, arcname = item
         local_p = f_info.get('path')
         if not local_p or not os.path.exists(local_p):
             local_p = ensure_file_on_disk(platform, party_code, category, f_info.get('filename'))
-        return local_p
+        return local_p, arcname
+
+    fetched = []
+    if tasks:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tasks))) as pool:
+            fetched = list(pool.map(_fetch_file, tasks))
 
     with zipfile.ZipFile(output_zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-        if bundle['has_order_file'] and bundle['order_file']:
-            cat = 'od' if bundle.get('has_od') else 'pr'
-            f_path = _ensure(cat, bundle['order_file'])
+        for f_path, arcname in fetched:
             if f_path and os.path.exists(f_path):
-                prefix = bundle.get('order_file_type', 'OD')
-                zf.write(f_path, arcname=f"{prefix}_{bundle['order_file']['filename']}")
-        if bundle['has_two_more_invoice'] and bundle['two_more_invoice']:
-            f_path = _ensure('two_more_invoice', bundle['two_more_invoice'])
-            if f_path and os.path.exists(f_path):
-                zf.write(f_path, arcname=f"2MORE_{bundle['two_more_invoice']['filename']}")
-        if bundle['has_details'] and bundle['details_file']:
-            f_path = _ensure('details', bundle['details_file'])
-            if f_path and os.path.exists(f_path):
-                zf.write(f_path, arcname=f"DETAILS_{bundle['details_file']['filename']}")
-        if bundle['has_summary'] and bundle['summary_file']:
-            f_path = _ensure('summary', bundle['summary_file'])
-            if f_path and os.path.exists(f_path):
-                zf.write(f_path, arcname=f"SUMMARY_{bundle['summary_file']['filename']}")
+                zf.write(f_path, arcname=arcname)
 
 def safe_rmtree(path):
     if not os.path.exists(path):
