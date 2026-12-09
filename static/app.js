@@ -143,8 +143,36 @@ document.addEventListener('DOMContentLoaded', () => {
 /**
  * Fetch all sheets & data from backend with instant caching
  */
+function getMulticolorLoaderHtml(label = 'Loading data...', isTableRow = false, colspan = 6) {
+    const inner = `
+        <div class="flex flex-col items-center justify-center py-10 px-4 text-center select-none">
+            <div class="multicolor-ring mb-3">
+                <div class="multicolor-ring-inner"></div>
+            </div>
+            <div class="flex items-center gap-1.5 mb-2">
+                <span class="multicolor-dot"></span>
+                <span class="multicolor-dot"></span>
+                <span class="multicolor-dot"></span>
+                <span class="multicolor-dot"></span>
+            </div>
+            <p class="text-xs font-bold text-slate-700 tracking-wide">${escapeHtml(label)}</p>
+            <div class="w-44 h-1.5 bg-slate-200/70 rounded-full overflow-hidden mt-2.5">
+                <div class="multicolor-bar h-full w-full rounded-full"></div>
+            </div>
+        </div>
+    `;
+    if (isTableRow) {
+        return `<tr><td colspan="${colspan}">${inner}</td></tr>`;
+    }
+    return inner;
+}
+
 async function loadData(filename = '__all__', showToastMsg = true) {
     if (showToastMsg) showToast('Refreshing...', 'info');
+    ['container-All', 'container-ShortList', 'container-PartyDetails', 'container-Summary'].forEach(cid => {
+        const el = document.getElementById(cid);
+        if (el) el.innerHTML = getMulticolorLoaderHtml('Loading Invoice Summary...', false);
+    });
     try {
         let url = `/api/data?filename=${encodeURIComponent(filename)}`;
         const res = await fetch(url);
@@ -178,6 +206,7 @@ async function loadData(filename = '__all__', showToastMsg = true) {
         }
     } catch (err) {
         console.error(err);
+        renderAllSheets();
         if (showToastMsg) showToast('Error connecting to server', 'error');
     }
 }
@@ -1744,6 +1773,10 @@ function switchZipPlatform(platform) {
 
 async function loadZipStatus(showToastMsg = false) {
     if (showToastMsg) showToast('Loading ZIP Status...', 'info');
+    const zipTbody = document.getElementById('zipRegistryTableBody');
+    if (zipTbody) {
+        zipTbody.innerHTML = getMulticolorLoaderHtml('Loading ZIP Bundles & Registry...', true, 6);
+    }
     try {
         const res = await fetch('/api/zip/status');
         const result = await res.json();
@@ -1766,6 +1799,7 @@ async function loadZipStatus(showToastMsg = false) {
         }
     } catch (e) {
         console.error('Error loading zip status:', e);
+        renderZipRegistryTable();
         if (showToastMsg) showToast('Failed to load ZIP status', 'error');
     }
 }
@@ -2538,6 +2572,10 @@ function syncTaxMonthSelection(monthVal) {
 
 async function loadTaxReports(showToastMsg = true) {
     if (showToastMsg) showToast('Loading Tax Reports...', 'info');
+    const taxTbody = document.getElementById('taxFilesTableBody');
+    if (taxTbody) {
+        taxTbody.innerHTML = getMulticolorLoaderHtml('Loading Tax Reports...', true, 6);
+    }
     try {
         const res = await fetch(showToastMsg ? '/api/tax/data?force=1' : '/api/tax/data');
         const result = await res.json();
