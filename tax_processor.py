@@ -21,6 +21,7 @@ import base64
 import requests
 import threading
 import concurrent.futures
+import uuid
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
@@ -2396,5 +2397,208 @@ def _bg_sync_worker(queue):
     final_state['completed_at'] = datetime.now().isoformat()
     final_state['updated_at'] = datetime.now().isoformat()
     save_bg_sync_state(final_state)
+
+
+# -------------------------------------------------------------------------
+# Background Tax Report ZIP Builder (Progress + One-Time Download)
+# -------------------------------------------------------------------------
+
+_bg_zip_lock = threading.Lock()
+_bg_zip_jobs = {}
+
+
+def _cleanup_stale_bg_zip_jobs():
+    """Removes temporary ZIP jobs older than 30 minutes."""
+    now = time.time()
+    stale_ids = []
+    for jid, job in _bg_zip_jobs.items():
+        if now - job.get('created_at', now) > 1800:
+            stale_ids.append(jid)
+    for jid in stale_ids:
+        job = _bg_zip_jobs.pop(jid, None)
+        if job and job.get('zip_path') and os.path.exists(job['zip_path']):
+            try:
+                os.remove(job['zip_path'])
+            except Exception:
+                pass
+
+
+def start_bg_tax_zip(platform, month, report_type='SALE'):
+    """
+    Starts a background thread to bundle Tax Reports into a ZIP file.
+    Supports single platform or 'ALL' platforms.
+    """
+    rt = normalize_report_type(report_type)
+    raw_plat = (platform or 'AJIO').strip().upper()
+    target_platforms = list(VALID_PLATFORMS) if raw_plat == 'ALL' else [normalize_platform(raw_plat)]
+    m = normalize_month(month)
+
+    manifest = load_sync_manifest()
+    local_items = []
+    drive_items = []
+    seen_keys = set()
+
+    for plat in target_platforms:
+        month_dir = get_tax_month_dir(plat, m, report_type=rt)
+        if os.path.exists(month_dir):
+            for fname in os.listdir(month_dir):
+                fpath = os.path.join(month_dir, fname)
+                if os.path.isfile(fpath) and not fname.startswith('.'):
+                    arcname = f"{plat}/{fname}" if raw_plat == 'ALL' else fname
+                    seen_keys.add((plat, fname))
+                    local_items.append((arcname, fpath, fname))
+
+        for sync_key, s_info in manifest.items():
+            parsed = _parse_sync_key(sync_key)
+            if not parsed:
+                continue
+            k_rt, k_p, k_m, is_old, fname = parsed
+            if not is_old and k_rt == rt and k_p == plat and k_m == m:
+                if (plat, fname) not in seen_keys:
+                    d_id = s_info.get('drive_file_id')
+                    if d_id:
+                        seen_keys.add((plat, fname))
+                        arcname = f"{plat}/{fname}" if raw_plat == 'ALL' else fname
+                        drive_items.append((arcname, d_id, fname))
+
+    total = len(local_items) + len(drive_items)
+    if total == 0:
+        return {'success': False, 'error': f"No files found for {rt} / {raw_plat} in {m.upper()}"}
+
+    job_id = uuid.uuid4().hex[:12]
+    os.makedirs(TAX_STORAGE_DIR, exist_ok=True)
+    zip_filename = f"{rt}_{raw_plat}_{m.upper()}_TaxReports.zip"
+    zip_path = os.path.join(TAX_STORAGE_DIR, f"_bg_{job_id}_{zip_filename}")
+
+    with _bg_zip_lock:
+        _cleanup_stale_bg_zip_jobs()
+        _bg_zip_jobs[job_id] = {
+            'job_id': job_id,
+            'status': 'running',
+            'report_type': rt,
+            'platform': raw_plat,
+            'month': m,
+            'total': total,
+            'completed': 0,
+            'percent': 0,
+            'current_file': 'Starting...',
+            'zip_filename': zip_filename,
+            'zip_path': zip_path,
+            'error': None,
+            'created_at': time.time()
+        }
+
+    def _worker():
+        files_added = 0
+        try:
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for arcname, fpath, fname in local_items:
+                    with _bg_zip_lock:
+                        job = _bg_zip_jobs.get(job_id)
+                        if not job or job['status'] == 'cancelled':
+                            return
+                        job['current_file'] = fname
+                    zf.write(fpath, arcname=arcname)
+                    files_added += 1
+                    with _bg_zip_lock:
+                        job = _bg_zip_jobs.get(job_id)
+                        if job:
+                            job['completed'] += 1
+                            job['percent'] = int((job['completed'] / total) * 100)
+
+                if drive_items:
+                    session = requests.Session()
+                    def _fetch_one(item):
+                        arcname, d_id, fname = item
+                        d_url = f"https://drive.google.com/uc?export=download&id={d_id}"
+                        try:
+                            r = session.get(d_url, timeout=20)
+                            if r.status_code == 200 and len(r.content) > 0:
+                                return arcname, fname, r.content
+                        except Exception as ex:
+                            print(f"BG ZIP Drive fetch error ({fname}): {ex}")
+                        return arcname, fname, None
+
+                    workers = min(10, len(drive_items))
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                        for arcname, fname, content in pool.map(_fetch_one, drive_items):
+                            with _bg_zip_lock:
+                                job = _bg_zip_jobs.get(job_id)
+                                if not job or job['status'] == 'cancelled':
+                                    return
+                                job['current_file'] = fname
+                            if content is not None:
+                                zf.writestr(arcname, content)
+                                files_added += 1
+                            with _bg_zip_lock:
+                                job = _bg_zip_jobs.get(job_id)
+                                if job:
+                                    job['completed'] += 1
+                                    job['percent'] = int((job['completed'] / total) * 100)
+
+            with _bg_zip_lock:
+                job = _bg_zip_jobs.get(job_id)
+                if job and job['status'] != 'cancelled':
+                    if files_added > 0 and os.path.exists(zip_path):
+                        job['status'] = 'ready'
+                        job['percent'] = 100
+                        job['current_file'] = zip_filename
+                    else:
+                        job['status'] = 'error'
+                        job['error'] = 'Failed to bundle files into ZIP'
+        except Exception as e:
+            with _bg_zip_lock:
+                job = _bg_zip_jobs.get(job_id)
+                if job:
+                    job['status'] = 'error'
+                    job['error'] = str(e)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+
+    return {'success': True, 'job_id': job_id, 'total': total, 'zip_filename': zip_filename}
+
+
+def get_bg_tax_zip_status(job_id):
+    with _bg_zip_lock:
+        job = _bg_zip_jobs.get(job_id)
+        if not job:
+            return {'success': False, 'error': 'Download job not found or expired'}
+        return {
+            'success': True,
+            'job_id': job['job_id'],
+            'status': job['status'],
+            'report_type': job['report_type'],
+            'platform': job['platform'],
+            'month': job['month'],
+            'total': job['total'],
+            'completed': job['completed'],
+            'percent': job['percent'],
+            'current_file': job['current_file'],
+            'zip_filename': job['zip_filename'],
+            'error': job['error']
+        }
+
+
+def consume_bg_tax_zip(job_id):
+    """
+    Atomically marks a ready ZIP job as downloaded (one-time use) and returns (zip_path, zip_filename, error).
+    """
+    with _bg_zip_lock:
+        job = _bg_zip_jobs.get(job_id)
+        if not job:
+            return None, None, 'Download job not found or expired'
+        if job['status'] == 'downloaded':
+            return None, None, 'This ZIP has already been downloaded (one-time link expired)'
+        if job['status'] != 'ready':
+            return None, None, f"ZIP is not ready yet (status: {job['status']})"
+        zip_path = job.get('zip_path')
+        zip_filename = job.get('zip_filename')
+        if not zip_path or not os.path.exists(zip_path):
+            job['status'] = 'error'
+            return None, None, 'Generated ZIP file is missing'
+        job['status'] = 'downloaded'
+        job['downloaded_at'] = time.time()
+        return zip_path, zip_filename, None
 
 

@@ -3185,7 +3185,98 @@ async function uploadTaxReportFiles(platform, files) {
     }
 }
 
-function downloadActiveMonthZip() {
+let taxZipJobState = {
+    jobId: null,
+    pollTimer: null,
+    hideTimer: null,
+    consumed: false
+};
+
+function dismissTaxZipWidget() {
+    if (taxZipJobState.pollTimer) {
+        clearInterval(taxZipJobState.pollTimer);
+        taxZipJobState.pollTimer = null;
+    }
+    if (taxZipJobState.hideTimer) {
+        clearTimeout(taxZipJobState.hideTimer);
+        taxZipJobState.hideTimer = null;
+    }
+    const widget = document.getElementById('taxZipDownloadWidget');
+    if (widget) widget.classList.add('hidden');
+}
+
+function renderTaxZipWidget(opts) {
+    const widget = document.getElementById('taxZipDownloadWidget');
+    const titleEl = document.getElementById('taxZipWidgetTitle');
+    const pctEl = document.getElementById('taxZipWidgetPercent');
+    const barEl = document.getElementById('taxZipWidgetBar');
+    const countEl = document.getElementById('taxZipWidgetCount');
+    const progWrap = document.getElementById('taxZipProgressWrap');
+    const readyWrap = document.getElementById('taxZipReadyWrap');
+    const dlBtn = document.getElementById('taxZipOneTimeDownloadBtn');
+    const iconEl = document.getElementById('taxZipWidgetIcon');
+    if (!widget) return;
+
+    widget.classList.remove('hidden');
+    if (titleEl && opts.title !== undefined) titleEl.textContent = opts.title;
+    if (pctEl && opts.percent !== undefined) pctEl.textContent = `${opts.percent}%`;
+    if (barEl && opts.percent !== undefined) barEl.style.width = `${opts.percent}%`;
+    if (countEl && opts.countText !== undefined) countEl.textContent = opts.countText;
+
+    if (opts.mode === 'ready') {
+        if (progWrap) progWrap.classList.add('hidden');
+        if (readyWrap) readyWrap.classList.remove('hidden');
+        if (dlBtn) {
+            dlBtn.disabled = false;
+            dlBtn.classList.remove('opacity-60', 'cursor-not-allowed');
+            dlBtn.innerHTML = `<i class="fa-solid fa-download"></i> <span>Download ZIP (${escapeHtml(opts.filename || 'Ready')})</span>`;
+        }
+        if (iconEl) iconEl.className = 'fa-solid fa-circle-check text-base text-emerald-400';
+    } else if (opts.mode === 'downloaded') {
+        if (progWrap) progWrap.classList.add('hidden');
+        if (readyWrap) readyWrap.classList.remove('hidden');
+        if (dlBtn) {
+            dlBtn.disabled = true;
+            dlBtn.classList.add('opacity-60', 'cursor-not-allowed');
+            dlBtn.innerHTML = `<i class="fa-solid fa-check-double"></i> <span>Downloaded!</span>`;
+        }
+        if (iconEl) iconEl.className = 'fa-solid fa-check-double text-base text-emerald-400';
+    } else if (opts.mode === 'error') {
+        if (progWrap) progWrap.classList.add('hidden');
+        if (readyWrap) readyWrap.classList.add('hidden');
+        if (iconEl) iconEl.className = 'fa-solid fa-triangle-exclamation text-base text-rose-400';
+    } else {
+        if (progWrap) progWrap.classList.remove('hidden');
+        if (readyWrap) readyWrap.classList.add('hidden');
+        if (iconEl) iconEl.className = 'fa-solid fa-file-zipper text-base text-amber-300 animate-pulse';
+    }
+}
+
+function triggerOneTimeTaxZipDownload() {
+    if (!taxZipJobState.jobId || taxZipJobState.consumed) return;
+    taxZipJobState.consumed = true;
+
+    const jobId = taxZipJobState.jobId;
+    renderTaxZipWidget({
+        mode: 'downloaded',
+        title: 'ZIP Download Started',
+        percent: 100
+    });
+
+    const a = document.createElement('a');
+    a.href = `/api/tax/fetch_ready_zip/${encodeURIComponent(jobId)}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    taxZipJobState.hideTimer = setTimeout(() => {
+        dismissTaxZipWidget();
+        taxZipJobState.jobId = null;
+    }, 3000);
+}
+
+async function downloadActiveMonthZip() {
     if (!taxActivePlatform || !taxActiveMonth) {
         showToast('No active platform or month selected', 'error');
         return;
@@ -3200,26 +3291,108 @@ function downloadActiveMonthZip() {
             showToast(`No files to download in ${taxActiveMonth.toUpperCase()} across any platform (${taxActiveReportType})`, 'error');
             return;
         }
-        showToast(`Downloading ${taxActiveReportType} ZIPs for ${activePlatformsWithFiles.join(', ')}...`, 'info');
-        activePlatformsWithFiles.forEach((p, idx) => {
-            setTimeout(() => {
-                const a = document.createElement('a');
-                a.href = `/api/tax/download_zip/${taxActiveReportType}/${p}/${taxActiveMonth}`;
-                a.download = '';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-            }, idx * 800);
+    } else {
+        const monthData = platsMap?.[taxActivePlatform]?.months?.[taxActiveMonth];
+        if (!monthData || !monthData.files || monthData.files.length === 0) {
+            showToast(`No files to download in ${taxActiveMonth.toUpperCase()} (${taxActiveReportType} / ${taxActivePlatform})`, 'error');
+            return;
+        }
+    }
+
+    // Reset any previous job timers
+    dismissTaxZipWidget();
+    taxZipJobState.consumed = false;
+    taxZipJobState.jobId = null;
+
+    renderTaxZipWidget({
+        mode: 'progress',
+        title: `Preparing ${taxActivePlatform} ${taxActiveMonth.toUpperCase()} ZIP...`,
+        percent: 0,
+        countText: '0 / 0'
+    });
+
+    try {
+        const res = await fetch('/api/tax/start_download_zip', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                report_type: taxActiveReportType,
+                platform: taxActivePlatform,
+                month: taxActiveMonth
+            })
         });
-        return;
+        const data = await res.json();
+        if (!data.success || !data.job_id) {
+            renderTaxZipWidget({
+                mode: 'error',
+                title: data.error || 'Failed to start ZIP worker',
+                percent: 0
+            });
+            showToast(data.error || 'Failed to start ZIP download worker', 'error');
+            return;
+        }
+
+        taxZipJobState.jobId = data.job_id;
+        renderTaxZipWidget({
+            mode: 'progress',
+            title: `Preparing ${taxActivePlatform} ${taxActiveMonth.toUpperCase()} ZIP...`,
+            percent: 0,
+            countText: `0 / ${data.total || 0}`
+        });
+
+        taxZipJobState.pollTimer = setInterval(async () => {
+            try {
+                const sRes = await fetch(`/api/tax/download_zip_status/${encodeURIComponent(taxZipJobState.jobId)}`);
+                const sData = await sRes.json();
+                if (!sData.success) {
+                    clearInterval(taxZipJobState.pollTimer);
+                    taxZipJobState.pollTimer = null;
+                    renderTaxZipWidget({
+                        mode: 'error',
+                        title: sData.error || 'ZIP worker failed',
+                        percent: 0
+                    });
+                    return;
+                }
+
+                if (sData.status === 'ready') {
+                    clearInterval(taxZipJobState.pollTimer);
+                    taxZipJobState.pollTimer = null;
+                    renderTaxZipWidget({
+                        mode: 'ready',
+                        title: 'ZIP Ready to Download',
+                        percent: 100,
+                        filename: sData.zip_filename
+                    });
+                } else if (sData.status === 'error') {
+                    clearInterval(taxZipJobState.pollTimer);
+                    taxZipJobState.pollTimer = null;
+                    renderTaxZipWidget({
+                        mode: 'error',
+                        title: sData.error || 'ZIP creation failed',
+                        percent: sData.percent || 0
+                    });
+                } else {
+                    renderTaxZipWidget({
+                        mode: 'progress',
+                        title: `Building ZIP (${sData.platform})...`,
+                        percent: sData.percent || 0,
+                        countText: `${sData.completed || 0} / ${sData.total || 0}`
+                    });
+                }
+            } catch (pollErr) {
+                console.error('ZIP poll error:', pollErr);
+            }
+        }, 600);
+    } catch (err) {
+        console.error(err);
+        renderTaxZipWidget({
+            mode: 'error',
+            title: 'Network error starting ZIP worker',
+            percent: 0
+        });
+        showToast('Network error starting ZIP worker', 'error');
     }
-    const monthData = platsMap?.[taxActivePlatform]?.months?.[taxActiveMonth];
-    if (!monthData || !monthData.files || monthData.files.length === 0) {
-        showToast(`No files to download in ${taxActiveMonth.toUpperCase()} (${taxActiveReportType} / ${taxActivePlatform})`, 'error');
-        return;
-    }
-    showToast(`Downloading ${taxActiveReportType} / ${taxActivePlatform} ${taxActiveMonth.toUpperCase()} ZIP bundle...`, 'info');
-    window.location.href = `/api/tax/download_zip/${taxActiveReportType}/${taxActivePlatform}/${taxActiveMonth}`;
 }
 
 function openTaxRenameModal(platform, month, filename, reportType = taxActiveReportType) {

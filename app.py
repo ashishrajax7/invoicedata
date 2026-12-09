@@ -873,6 +873,39 @@ def download_tax_month_zip(report_type, platform, month):
 def download_tax_month_zip_legacy(platform, month):
     return _serve_tax_month_zip('SALE', platform, month)
 
+@app.route('/api/tax/start_download_zip', methods=['POST'])
+def start_tax_download_zip():
+    payload = request.get_json() or {}
+    report_type = payload.get('report_type', 'SALE')
+    platform = payload.get('platform', 'AJIO')
+    month = payload.get('month', '')
+    res = tax_processor.start_bg_tax_zip(platform, month, report_type=report_type)
+    status_code = 200 if res.get('success') else 404
+    return jsonify(res), status_code
+
+@app.route('/api/tax/download_zip_status/<job_id>', methods=['GET'])
+def get_tax_download_zip_status(job_id):
+    res = tax_processor.get_bg_tax_zip_status(job_id)
+    status_code = 200 if res.get('success') else 404
+    return jsonify(res), status_code
+
+@app.route('/api/tax/fetch_ready_zip/<job_id>', methods=['GET'])
+def fetch_ready_tax_zip(job_id):
+    zip_path, zip_filename, err = tax_processor.consume_bg_tax_zip(job_id)
+    if err or not zip_path:
+        return jsonify({'success': False, 'error': err or 'ZIP unavailable'}), 410
+
+    @after_this_request
+    def cleanup_consumed_zip(response):
+        try:
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
+        except Exception:
+            pass
+        return response
+
+    return send_file(zip_path, as_attachment=True, download_name=zip_filename)
+
 @app.route('/api/tax/rename', methods=['POST'])
 def rename_tax_file_route():
     payload = request.get_json() or {}

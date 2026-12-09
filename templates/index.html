@@ -1665,8 +1665,38 @@
         </div>
     </div>
 
-    <!-- Floating Google Drive Sync Background Widget -->
-    <div id="taxSyncFloatingPill" onclick="openTaxSyncProgressModal()" class="hidden fixed bottom-6 right-6 z-40 bg-slate-900/95 hover:bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 backdrop-blur-md flex items-center gap-3.5 cursor-pointer transition-all duration-200 transform hover:scale-105 group select-none">
+    <!-- Floating Bottom-Right Background Workers Container -->
+    <div class="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-3 pointer-events-none">
+        <!-- Tax Report ZIP Background Download Widget -->
+        <div id="taxZipDownloadWidget" class="hidden pointer-events-auto glass-widget text-white px-4 py-3 rounded-2xl flex items-center gap-3.5 min-w-[290px] max-w-[360px] transition-all duration-300 select-none">
+            <div id="taxZipWidgetIconBox" class="relative flex items-center justify-center w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/35 shrink-0">
+                <i id="taxZipWidgetIcon" class="fa-solid fa-file-zipper text-base animate-pulse"></i>
+            </div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                    <span id="taxZipWidgetTitle" class="text-xs font-bold text-slate-100 truncate">Preparing Tax ZIP...</span>
+                    <span id="taxZipWidgetPercent" class="text-[11px] font-mono font-bold text-amber-300 bg-amber-950/50 px-1.5 py-0.5 rounded border border-amber-400/30">0%</span>
+                </div>
+                <div id="taxZipProgressWrap" class="flex items-center gap-2 mt-1.5">
+                    <div class="flex-1 bg-slate-800/80 rounded-full h-1.5 overflow-hidden border border-white/10">
+                        <div id="taxZipWidgetBar" class="bg-gradient-to-r from-amber-400 to-emerald-400 h-full rounded-full transition-all duration-300" style="width: 0%"></div>
+                    </div>
+                    <span id="taxZipWidgetCount" class="text-[10px] text-slate-300 font-mono shrink-0">0 / 0</span>
+                </div>
+                <div id="taxZipReadyWrap" class="hidden mt-2 flex items-center gap-2">
+                    <button type="button" id="taxZipOneTimeDownloadBtn" onclick="triggerOneTimeTaxZipDownload()" class="glass-btn w-full px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+                        <i class="fa-solid fa-download"></i>
+                        <span>Download ZIP</span>
+                    </button>
+                </div>
+            </div>
+            <button type="button" id="taxZipWidgetCloseBtn" onclick="dismissTaxZipWidget()" class="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 transition shrink-0" title="Dismiss">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </div>
+
+        <!-- Floating Google Drive Sync Background Widget -->
+        <div id="taxSyncFloatingPill" onclick="openTaxSyncProgressModal()" class="hidden pointer-events-auto glass-widget hover:scale-[1.02] text-white px-4 py-3 rounded-2xl flex items-center gap-3.5 cursor-pointer transition-all duration-200 group select-none">
         <div class="relative flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
             <i class="fa-brands fa-google-drive text-base animate-pulse"></i>
             <span class="absolute -top-1 -right-1 flex h-2.5 w-2.5">
@@ -1689,6 +1719,7 @@
         <button type="button" onclick="event.stopPropagation(); openTaxSyncProgressModal()" class="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition" title="Open full progress view">
             <i class="fa-solid fa-expand text-xs"></i>
         </button>
+        </div>
     </div>
 
     <!-- Print Container -->
