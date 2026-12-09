@@ -155,21 +155,20 @@ def restore_registry_from_drive():
         'action': 'zip_get_registry',
         'root_folder_id': cfg.get('folder_id')
     }
-    for attempt in range(2):
-        try:
-            res = requests.post(cfg['gas_url'], json=payload, timeout=15)
-            resp_data = res.json()
-            if resp_data.get('success'):
-                _drive_boot_synced = True
-                reg = resp_data.get('registry')
-                if isinstance(reg, dict) and 'platforms' in reg:
-                    reg = _normalize_registry_shape(reg)
-                    if _registry_has_parties(reg):
-                        save_registry(reg, sync_to_drive=False)
-                    return reg
-                return None
-        except Exception as e:
-            print(f"Note: Could not restore registry from Drive (attempt {attempt + 1}): {e}")
+    try:
+        res = requests.post(cfg['gas_url'], json=payload, timeout=8)
+        resp_data = res.json()
+        _drive_boot_synced = True
+        if resp_data.get('success'):
+            reg = resp_data.get('registry')
+            if isinstance(reg, dict) and 'platforms' in reg:
+                reg = _normalize_registry_shape(reg)
+                if _registry_has_parties(reg):
+                    save_registry(reg, sync_to_drive=False)
+                return reg
+    except Exception as e:
+        _drive_boot_synced = True
+        print(f"Note: Could not restore registry from Drive: {e}")
     return None
 
 def download_file_from_drive(platform, party_code, category, filename, save_path):
@@ -847,19 +846,23 @@ def handle_zip_upload(platform, zip_type, file_storage):
         else:
             return {'success': False, 'error': f"Unknown ZIP type: {zip_type}. Must be 'order', 'details', or 'summary'."}
 
-def get_party_bundle(platform, party_code):
+def get_party_bundle(platform, party_code, registry=None, skip_cleanup=False):
     """
     Retrieves all files for a specific party on a platform.
     Supports OD files as primary for all platforms (AJIO, Myntra, Flipkart),
     with fallback to legacy PR files if present.
     """
-    clean_expired_zip_data()
+    if not skip_cleanup:
+        clean_expired_zip_data()
     platform = normalize_platform(platform)
     party_code = str(party_code).strip()
-    registry = load_registry()
-    p_data = registry['platforms'].get(platform, {}).get('parties', {})
-    
+    if registry is None:
+        registry = load_registry()
+    p_data = registry.get('platforms', {}).get(platform, {}).get('parties', {})
+
     party_info = p_data.get(party_code)
+    if not isinstance(party_info, dict):
+        party_info = {}
     party_dir = os.path.join(ZIP_STORAGE_DIR, platform, party_code)
     
     order_type_str = 'OD'
@@ -896,7 +899,7 @@ def get_party_bundle(platform, party_code):
                 'download_url': f"/api/zip/download/{platform}/{party_code}/od/{quote(files[0])}",
                 'type': 'OD'
             }
-    if not result['has_od'] and party_info and party_info.get('od_file'):
+    if not result['has_od'] and party_info and isinstance(party_info.get('od_file'), dict):
         m = party_info['od_file']
         fn = m.get('filename')
         if fn:
@@ -920,7 +923,7 @@ def get_party_bundle(platform, party_code):
                 'download_url': f"/api/zip/download/{platform}/{party_code}/pr/{quote(files[0])}",
                 'type': 'PR'
             }
-    if not result['has_pr'] and party_info and party_info.get('pr_file'):
+    if not result['has_pr'] and party_info and isinstance(party_info.get('pr_file'), dict):
         m = party_info['pr_file']
         fn = m.get('filename')
         if fn:
@@ -951,7 +954,7 @@ def get_party_bundle(platform, party_code):
                 'path': os.path.join(tm_dir, files[0]),
                 'download_url': f"/api/zip/download/{platform}/{party_code}/two_more_invoice/{quote(files[0])}"
             }
-    if not result['has_two_more_invoice'] and party_info and party_info.get('two_more_invoice'):
+    if not result['has_two_more_invoice'] and party_info and isinstance(party_info.get('two_more_invoice'), dict):
         m = party_info['two_more_invoice']
         fn = m.get('filename')
         if fn:
@@ -973,7 +976,7 @@ def get_party_bundle(platform, party_code):
                 'path': os.path.join(dt_dir, files[0]),
                 'download_url': f"/api/zip/download/{platform}/{party_code}/details/{quote(files[0])}"
             }
-    if not result['has_details'] and party_info and party_info.get('details_file'):
+    if not result['has_details'] and party_info and isinstance(party_info.get('details_file'), dict):
         m = party_info['details_file']
         fn = m.get('filename')
         if fn:
@@ -995,7 +998,7 @@ def get_party_bundle(platform, party_code):
                 'path': os.path.join(sm_dir, files[0]),
                 'download_url': f"/api/zip/download/{platform}/{party_code}/summary/{quote(files[0])}"
             }
-    if not result['has_summary'] and party_info and party_info.get('summary_file'):
+    if not result['has_summary'] and party_info and isinstance(party_info.get('summary_file'), dict):
         m = party_info['summary_file']
         fn = m.get('filename')
         if fn:
@@ -1016,7 +1019,7 @@ def get_all_zip_status():
     """
     Returns full status matrix across all platforms and parties
     """
-    clean_expired_zip_data()
+    clean_expired_zip_data(skip_drive_restore=True)
     registry = load_registry()
     out = {
         'platforms': {},
@@ -1034,7 +1037,7 @@ def get_all_zip_status():
         parties_list = []
         
         for pcode, pentry in p_info.get('parties', {}).items():
-            party_bundle = get_party_bundle(p, pcode)
+            party_bundle = get_party_bundle(p, pcode, registry=registry, skip_cleanup=True)
             parties_list.append(party_bundle)
             
             if party_bundle['has_order_file']:

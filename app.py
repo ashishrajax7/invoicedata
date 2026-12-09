@@ -686,8 +686,11 @@ def upload_zip_bundle():
 
 @app.route('/api/zip/status', methods=['GET'])
 def get_zip_status():
-    status = zip_processor.get_all_zip_status()
-    return jsonify({'success': True, 'data': status})
+    try:
+        status = zip_processor.get_all_zip_status()
+        return jsonify({'success': True, 'data': status})
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'Failed to load ZIP status: {str(e)}'}), 500
 
 @app.route('/api/zip/party_files', methods=['GET'])
 def get_party_zip_files():
