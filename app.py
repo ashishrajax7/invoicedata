@@ -751,7 +751,7 @@ def clear_zip_storage_route():
         drive_info = f" ({res['drive_response'].get('message', 'Google Drive synced')})"
     return jsonify({
         'success': True, 
-        'message': f"Cleared ZIP storage for {plat_str} locally and on Google Drive{drive_info}.",
+        'message': f"Cleared ZIP storage for {plat_str} locally and on Backblaze B2{drive_info}.",
         'details': res
     })
 
@@ -765,7 +765,7 @@ def delete_party_zip_route():
     res = zip_processor.delete_party_zip_data(platform, party_code)
     return jsonify({
         'success': True,
-        'message': f"Party {party_code} ({platform}) deleted locally and on Google Drive.",
+        'message': f"Party {party_code} ({platform}) deleted locally and on Backblaze B2.",
         'details': res
     })
 

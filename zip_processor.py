@@ -164,159 +164,74 @@ def get_drive_config():
 
 def sync_upload_file_to_drive(platform, party_code, category, filename, local_path):
     """
-    Uploads an individual extracted file to Backblaze B2 (if configured) or Google Drive under ZIP_STORAGE folder
+    Uploads an individual extracted file to Backblaze B2 cloud storage.
     """
-    if _b2_enabled():
-        try:
-            if not os.path.exists(local_path):
-                return None
-            client, bucket = _get_b2_client()
-            key = _b2_key(platform, party_code, category, filename)
-            client.upload_file(local_path, bucket, key)
-            return {'success': True, 'storage': 'b2', 'key': key}
-        except Exception as e:
-            print(f"Error uploading {filename} to Backblaze B2: {e}")
-            return None
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
+    if not _b2_enabled():
         return None
     try:
         if not os.path.exists(local_path):
             return None
-        with open(local_path, 'rb') as f:
-            b64_content = base64.b64encode(f.read()).decode('utf-8')
-        mimetype = 'text/csv' if filename.lower().endswith('.csv') else (
-            'application/pdf' if filename.lower().endswith('.pdf') else
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        )
-        payload = {
-            'action': 'zip_upload_file',
-            'platform': platform,
-            'party_code': str(party_code),
-            'category': category,
-            'filename': filename,
-            'content': b64_content,
-            'mimetype': mimetype,
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=60)
-        return res.json()
+        client, bucket = _get_b2_client()
+        key = _b2_key(platform, party_code, category, filename)
+        client.upload_file(local_path, bucket, key)
+        return {'success': True, 'storage': 'b2', 'key': key}
     except Exception as e:
-        print(f"Error syncing {filename} to Google Drive: {e}")
+        print(f"Error uploading {filename} to Backblaze B2: {e}")
         return None
 
 def sync_registry_to_drive(registry_data):
     """
-    Saves the entire ZIP registry to Backblaze B2 (if configured) or Google Drive for persistent sleep-recovery
+    Saves the entire ZIP registry to Backblaze B2 for persistent sleep-recovery.
     """
-    if _b2_enabled():
-        try:
-            client, bucket = _get_b2_client()
-            body = json.dumps(registry_data, indent=2).encode('utf-8')
-            client.put_object(Bucket=bucket, Key='zip_storage/registry.json', Body=body, ContentType='application/json')
-            return {'success': True, 'storage': 'b2'}
-        except Exception as e:
-            print(f"Error syncing registry to Backblaze B2: {e}")
-            return None
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
+    if not _b2_enabled():
         return None
     try:
-        payload = {
-            'action': 'zip_save_registry',
-            'registry': registry_data,
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=30)
-        return res.json()
+        client, bucket = _get_b2_client()
+        body = json.dumps(registry_data, indent=2).encode('utf-8')
+        client.put_object(Bucket=bucket, Key='zip_storage/registry.json', Body=body, ContentType='application/json')
+        return {'success': True, 'storage': 'b2'}
     except Exception as e:
-        print(f"Error syncing registry to Google Drive: {e}")
+        print(f"Error syncing registry to Backblaze B2: {e}")
         return None
 
 def restore_registry_from_drive():
     """
-    Restores the ZIP registry from Backblaze B2 (if configured) or Google Drive when server wakes up from sleep.
+    Restores the ZIP registry from Backblaze B2 when server wakes up from sleep.
     """
     global _drive_boot_synced
-    if _b2_enabled():
-        try:
-            client, bucket = _get_b2_client()
-            resp = client.get_object(Bucket=bucket, Key='zip_storage/registry.json')
-            reg = json.loads(resp['Body'].read().decode('utf-8'))
-            _drive_boot_synced = True
-            if isinstance(reg, dict) and 'platforms' in reg:
-                reg = _normalize_registry_shape(reg)
-                if _registry_has_parties(reg):
-                    save_registry(reg, sync_to_drive=False)
-                return reg
-        except Exception as e:
-            _drive_boot_synced = True
-            print(f"Note: Could not restore registry from B2: {e}")
-        return None
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
-        return None
-    payload = {
-        'action': 'zip_get_registry',
-        'root_folder_id': cfg.get('folder_id')
-    }
-    try:
-        res = requests.post(cfg['gas_url'], json=payload, timeout=25)
-        resp_data = res.json()
+    if not _b2_enabled():
         _drive_boot_synced = True
-        if resp_data.get('success'):
-            reg = resp_data.get('registry')
-            if isinstance(reg, dict) and 'platforms' in reg:
-                reg = _normalize_registry_shape(reg)
-                if _registry_has_parties(reg):
-                    save_registry(reg, sync_to_drive=False)
-                return reg
+        return None
+    try:
+        client, bucket = _get_b2_client()
+        resp = client.get_object(Bucket=bucket, Key='zip_storage/registry.json')
+        reg = json.loads(resp['Body'].read().decode('utf-8'))
+        _drive_boot_synced = True
+        if isinstance(reg, dict) and 'platforms' in reg:
+            reg = _normalize_registry_shape(reg)
+            if _registry_has_parties(reg):
+                save_registry(reg, sync_to_drive=False)
+            return reg
     except Exception as e:
         _drive_boot_synced = True
-        print(f"Note: Could not restore registry from Drive: {e}")
+        print(f"Note: Could not restore registry from B2: {e}")
     return None
 
 def download_file_from_drive(platform, party_code, category, filename, save_path):
     """
-    Downloads a single file from Backblaze B2 (if configured) or Google Drive if missing on local disk after server sleep
+    Downloads a single file from Backblaze B2 if missing on local disk after server sleep.
     """
-    if _b2_enabled():
-        try:
-            client, bucket = _get_b2_client()
-            key = _b2_key(platform, party_code, category, filename)
-            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-            client.download_file(bucket, key, save_path)
-            if os.path.exists(save_path) and os.path.getsize(save_path) > 0:
-                return True
-        except Exception as e:
-            print(f"Error downloading {filename} from Backblaze B2: {e}")
-        return False
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
+    if not _b2_enabled():
         return False
     try:
-        payload = {
-            'action': 'zip_download_file',
-            'platform': platform,
-            'party_code': str(party_code),
-            'category': category,
-            'filename': filename,
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=60)
-        resp = res.json()
-        if resp.get('success') and resp.get('content'):
-            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-            raw = base64.b64decode(resp['content'])
-            with open(save_path, 'wb') as f:
-                f.write(raw)
+        client, bucket = _get_b2_client()
+        key = _b2_key(platform, party_code, category, filename)
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        client.download_file(bucket, key, save_path)
+        if os.path.exists(save_path) and os.path.getsize(save_path) > 0:
             return True
     except Exception as e:
-        print(f"Error downloading {filename} from Google Drive: {e}")
+        print(f"Error downloading {filename} from Backblaze B2: {e}")
     return False
 
 def ensure_file_on_disk(platform, party_code, category, filename):
@@ -339,73 +254,33 @@ def ensure_file_on_disk(platform, party_code, category, filename):
 
 def sync_clear_storage_on_drive(platform=None):
     """
-    Clears ZIP storage on Backblaze B2 (if configured) or Google Drive
+    Clears ZIP storage on Backblaze B2.
     """
-    if _b2_enabled():
-        p = (platform or 'ALL').strip().upper()
-        if not p or p == 'ALL':
-            _b2_delete_prefix('zip_storage/')
-            return {'success': True, 'message': 'All B2 ZIP storage cleared'}
-        norm_p = normalize_platform(p)
-        _b2_delete_prefix(f'zip_storage/{norm_p}/')
-        return {'success': True, 'message': f'B2 ZIP storage cleared for {norm_p}'}
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
+    if not _b2_enabled():
         return None
-    try:
-        payload = {
-            'action': 'zip_clear_storage',
-            'platform': platform or 'ALL',
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=30)
-        return res.json()
-    except Exception as e:
-        print(f"Error clearing ZIP storage on Google Drive: {e}")
-        return None
+    p = (platform or 'ALL').strip().upper()
+    if not p or p == 'ALL':
+        _b2_delete_prefix('zip_storage/')
+        return {'success': True, 'message': 'All B2 ZIP storage cleared'}
+    norm_p = normalize_platform(p)
+    _b2_delete_prefix(f'zip_storage/{norm_p}/')
+    return {'success': True, 'message': f'B2 ZIP storage cleared for {norm_p}'}
 
 def sync_delete_party_on_drive(platform, party_code):
     """
-    Deletes a specific party's files on Backblaze B2 (if configured) or Google Drive
+    Deletes a specific party's files on Backblaze B2.
     """
-    if _b2_enabled():
-        norm_p = normalize_platform(platform)
-        _b2_delete_prefix(f'zip_storage/{norm_p}/{str(party_code).strip()}/')
-        return {'success': True, 'message': f'Party {party_code} deleted from B2'}
-
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
+    if not _b2_enabled():
         return None
-    try:
-        payload = {
-            'action': 'zip_delete_party',
-            'platform': platform,
-            'party_code': party_code,
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=20)
-        return res.json()
-    except Exception as e:
-        print(f"Error deleting party {party_code} on Google Drive: {e}")
-        return None
+    norm_p = normalize_platform(platform)
+    _b2_delete_prefix(f'zip_storage/{norm_p}/{str(party_code).strip()}/')
+    return {'success': True, 'message': f'Party {party_code} deleted from B2'}
 
 def trigger_drive_zip_cleanup():
     """
-    Triggers Google Drive 9-hour expired zip cleanup via GAS
+    Deprecated Google Drive ZIP cleanup (ZIP storage now uses Backblaze B2).
     """
-    cfg = get_drive_config()
-    if not cfg.get('enabled') or not cfg.get('gas_url'):
-        return None
-    try:
-        payload = {
-            'action': 'cleanup_expired_zip',
-            'root_folder_id': cfg.get('folder_id')
-        }
-        res = requests.post(cfg['gas_url'], json=payload, timeout=30)
-        return res.json()
-    except Exception as e:
-        return None
+    return None
 
 def background_sync_to_drive(files_to_sync, registry_snapshot):
     """
