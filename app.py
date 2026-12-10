@@ -2,6 +2,7 @@ import os
 import glob
 import shutil
 import time
+import threading
 from datetime import datetime
 from flask import Flask, render_template, request, jsonify, send_file, after_this_request, redirect
 from flask_cors import CORS
@@ -1045,11 +1046,20 @@ def cancel_tax_sync():
     res = tax_processor.cancel_bg_sync()
     return jsonify(res)
 
-# Startup check of expired files (respects full 9-hour expiry)
-try:
-    zip_processor.clean_expired_zip_data(force=False, skip_drive_restore=True)
-except Exception as _startup_clean_err:
-    print(f"Startup zip cleanup note: {_startup_clean_err}")
+# Startup check & periodic background cleanup of expired files (respects full 9-hour expiry)
+def _zip_expiry_cleanup_worker():
+    try:
+        zip_processor.clean_expired_zip_data(force=False, skip_drive_restore=False)
+    except Exception as _startup_clean_err:
+        print(f"Startup zip cleanup note: {_startup_clean_err}")
+    while True:
+        time.sleep(900)  # Check every 15 minutes
+        try:
+            zip_processor.clean_expired_zip_data(force=False, skip_drive_restore=False)
+        except Exception as _periodic_clean_err:
+            print(f"Periodic zip cleanup note: {_periodic_clean_err}")
+
+threading.Thread(target=_zip_expiry_cleanup_worker, daemon=True).start()
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))

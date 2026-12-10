@@ -26,6 +26,8 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tax_conf
 VALID_PLATFORMS = ['AJIO', 'MYNTRA', 'FLIPKART']
 ZIP_EXPIRY_HOURS = float(os.environ.get('ZIP_EXPIRY_HOURS', 9.0))
 _last_cleanup_timestamp = 0.0
+_last_b2_orphan_scan_timestamp = 0.0
+_cleanup_lock = threading.Lock()
 _registry_lock = threading.RLock()
 _registry_cache = None
 _drive_boot_synced = False
@@ -83,9 +85,26 @@ def _b2_delete_prefix(prefix):
     client, bucket = _get_b2_client()
     if not client:
         return False
+    deleted = 0
+    try:
+        # Prefer list_object_versions so versioned B2 buckets permanently purge files & delete markers
+        paginator = client.get_paginator('list_object_versions')
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            objs = []
+            for v in page.get('Versions', []):
+                objs.append({'Key': v['Key'], 'VersionId': v['VersionId']})
+            for dm in page.get('DeleteMarkers', []):
+                objs.append({'Key': dm['Key'], 'VersionId': dm['VersionId']})
+            for i in range(0, len(objs), 1000):
+                batch = objs[i:i + 1000]
+                client.delete_objects(Bucket=bucket, Delete={'Objects': batch})
+                deleted += len(batch)
+        return True
+    except Exception:
+        pass
+
     try:
         paginator = client.get_paginator('list_objects_v2')
-        deleted = 0
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
             objs = [{'Key': obj['Key']} for obj in page.get('Contents', [])]
             if objs:
@@ -95,6 +114,61 @@ def _b2_delete_prefix(prefix):
     except Exception as e:
         print(f"B2 delete prefix error ({prefix}): {e}")
         return False
+
+
+def _clean_orphaned_b2_zip_objects(registry, expiry_seconds, now_ts):
+    """
+    Scans Backblaze B2 zip_storage/{PLATFORM}/ for orphaned party folders not present in
+    the active registry whose files are older than expiry_seconds, and deletes them.
+    """
+    client, bucket = _get_b2_client()
+    if not client:
+        return []
+
+    purged = []
+    try:
+        paginator = client.get_paginator('list_objects_v2')
+        for platform in VALID_PLATFORMS:
+            active_parties = set(registry.get('platforms', {}).get(platform, {}).get('parties', {}).keys())
+            prefix = f"zip_storage/{platform}/"
+            party_latest_ts = {}
+
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                for obj in page.get('Contents', []):
+                    key = obj.get('Key', '')
+                    rel = key[len(prefix):]
+                    parts = rel.split('/', 1)
+                    if len(parts) < 2 or not parts[0]:
+                        continue
+                    pcode = parts[0]
+                    if pcode in active_parties:
+                        continue
+                    last_mod = obj.get('LastModified')
+                    obj_ts = last_mod.timestamp() if last_mod else 0.0
+                    prev_ts = party_latest_ts.get(pcode, 0.0)
+                    if obj_ts > prev_ts:
+                        party_latest_ts[pcode] = obj_ts
+
+            expired_orphans = [
+                pcode for pcode, latest_ts in party_latest_ts.items()
+                if latest_ts > 0.0 and (now_ts - latest_ts) >= expiry_seconds
+            ]
+            if expired_orphans:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+                    futs = {
+                        executor.submit(_b2_delete_prefix, f"zip_storage/{platform}/{pcode}/"): pcode
+                        for pcode in expired_orphans
+                    }
+                    for fut in concurrent.futures.as_completed(futs):
+                        pcode = futs[fut]
+                        try:
+                            if fut.result():
+                                purged.append(f"{platform}:{pcode}")
+                        except Exception:
+                            pass
+    except Exception as e:
+        print(f"B2 orphan cleanup error: {e}")
+    return purged
 
 
 def _utc_date_str():
@@ -951,7 +1025,7 @@ def handle_zip_upload(platform, zip_type, file_storage):
     """
     Main dispatcher for uploaded ZIP files with automatic platform bifurcation
     """
-    clean_expired_zip_data(skip_drive_restore=True)
+    clean_expired_zip_data(skip_drive_restore=False)
     zip_type_clean = (zip_type or 'order').strip().lower()
     safe_zip_name = os.path.basename(file_storage.filename or 'upload.zip')
 
@@ -1165,8 +1239,9 @@ def get_all_zip_status():
     """
     # Run expiry cleanup in background so status API stays instant (<20ms)
     if time.time() - _last_cleanup_timestamp >= 60:
-        threading.Thread(target=clean_expired_zip_data, kwargs={'skip_drive_restore': True}, daemon=True).start()
+        threading.Thread(target=clean_expired_zip_data, kwargs={'skip_drive_restore': False}, daemon=True).start()
     registry = load_registry()
+    now_ts = time.time()
     out = {
         'platforms': {},
         'total_parties': 0,
@@ -1183,6 +1258,9 @@ def get_all_zip_status():
         parties_list = []
         
         for pcode, pentry in p_info.get('parties', {}).items():
+            exp_ts = _parse_iso_to_ts(pentry.get('expires_at'))
+            if exp_ts is not None and now_ts >= exp_ts:
+                continue
             party_bundle = get_party_bundle(p, pcode, registry=registry, skip_cleanup=True)
             parties_list.append(party_bundle)
             
@@ -1369,174 +1447,188 @@ def _party_entry_has_files(pentry):
 
 def clean_expired_zip_data(expiry_hours=None, force=False, skip_drive_restore=False):
     """
-    Cleans up expired party folders (> 9 hours) and empty party folders locally and on Google Drive.
+    Cleans up expired party folders (> 9 hours) and empty party folders locally and on Backblaze B2.
     Protects active data from being deleted on server startup or when waking up from sleep mode.
     """
-    global _last_cleanup_timestamp
-    now_ts = time.time()
-    if not force and (now_ts - _last_cleanup_timestamp < 60):
-        return {'success': True, 'skipped': True, 'reason': 'Rate limited (checked recently)'}
+    global _last_cleanup_timestamp, _last_b2_orphan_scan_timestamp
+    if not _cleanup_lock.acquire(blocking=force):
+        return {'success': True, 'skipped': True, 'reason': 'Cleanup already in progress'}
 
-    _last_cleanup_timestamp = now_ts
+    try:
+        now_ts = time.time()
+        if not force and (now_ts - _last_cleanup_timestamp < 60):
+            return {'success': True, 'skipped': True, 'reason': 'Rate limited (checked recently)'}
 
-    if expiry_hours is None:
-        expiry_hours = ZIP_EXPIRY_HOURS
+        _last_cleanup_timestamp = now_ts
 
-    expiry_seconds = float(expiry_hours) * 3600.0
-    empty_grace_seconds = 120.0
-    removed_parties = []
-    freed_bytes = 0
+        if expiry_hours is None:
+            expiry_hours = ZIP_EXPIRY_HOURS
 
-    init_zip_storage()
-    registry = load_registry(auto_restore=not skip_drive_restore)
-    modified = False
+        expiry_seconds = float(expiry_hours) * 3600.0
+        empty_grace_seconds = 120.0
+        removed_parties = []
+        freed_bytes = 0
 
-    # 1. Clean expired or empty parties from registry and on-disk platform directories
-    for platform in VALID_PLATFORMS:
-        p_data = registry.get('platforms', {}).get(platform, {})
-        parties = p_data.get('parties', {})
-        parties_to_delete = set()
+        init_zip_storage()
+        registry = load_registry(auto_restore=not skip_drive_restore)
+        modified = False
 
-        for party_code, pentry in list(parties.items()):
-            party_dir = os.path.join(ZIP_STORAGE_DIR, platform, party_code)
-            is_expired = False
-            has_timestamp = False
+        # 1. Clean expired or empty parties from registry and on-disk platform directories
+        for platform in VALID_PLATFORMS:
+            p_data = registry.get('platforms', {}).get(platform, {})
+            parties = p_data.get('parties', {})
+            parties_to_delete = set()
 
-            exp_ts = _parse_iso_to_ts(pentry.get('expires_at'))
-            if exp_ts is not None:
-                has_timestamp = True
-                if now_ts >= exp_ts:
-                    is_expired = True
-            else:
-                upd_ts = _parse_iso_to_ts(pentry.get('updated_at') or pentry.get('uploaded_at'))
-                if upd_ts is not None:
+            for party_code, pentry in list(parties.items()):
+                party_dir = os.path.join(ZIP_STORAGE_DIR, platform, party_code)
+                is_expired = False
+                has_timestamp = False
+
+                exp_ts = _parse_iso_to_ts(pentry.get('expires_at'))
+                if exp_ts is not None:
                     has_timestamp = True
-                    if (now_ts - upd_ts) >= expiry_seconds:
+                    if now_ts >= exp_ts:
                         is_expired = True
+                else:
+                    upd_ts = _parse_iso_to_ts(pentry.get('updated_at') or pentry.get('uploaded_at'))
+                    if upd_ts is not None:
+                        has_timestamp = True
+                        if (now_ts - upd_ts) >= expiry_seconds:
+                            is_expired = True
 
-            # Fallback ONLY if no timestamp exists in registry entry
-            if not has_timestamp and os.path.exists(party_dir):
+                # Fallback ONLY if no timestamp exists in registry entry
+                if not has_timestamp and os.path.exists(party_dir):
+                    try:
+                        if (now_ts - os.path.getmtime(party_dir)) >= expiry_seconds:
+                            is_expired = True
+                    except Exception:
+                        pass
+
+                if is_expired:
+                    parties_to_delete.add(party_code)
+                elif os.path.exists(party_dir) and not _dir_has_any_files(party_dir):
+                    # Remove empty local party folder after grace period (preserves Drive metadata if present)
+                    try:
+                        if (now_ts - os.path.getmtime(party_dir)) >= empty_grace_seconds:
+                            safe_rmtree(party_dir)
+                            if not _party_entry_has_files(pentry):
+                                parties_to_delete.add(party_code)
+                    except Exception:
+                        pass
+
+            # For orphaned folders on disk not present in registry:
+            platform_dir = os.path.join(ZIP_STORAGE_DIR, platform)
+            if os.path.exists(platform_dir):
                 try:
-                    if (now_ts - os.path.getmtime(party_dir)) >= expiry_seconds:
-                        is_expired = True
-                except Exception:
-                    pass
-
-            if is_expired:
-                parties_to_delete.add(party_code)
-            elif os.path.exists(party_dir) and not _dir_has_any_files(party_dir):
-                # Remove empty local party folder after grace period (preserves Drive metadata if present)
-                try:
-                    if (now_ts - os.path.getmtime(party_dir)) >= empty_grace_seconds:
-                        safe_rmtree(party_dir)
-                        if not _party_entry_has_files(pentry):
-                            parties_to_delete.add(party_code)
-                except Exception:
-                    pass
-
-        # For orphaned folders on disk not present in registry:
-        platform_dir = os.path.join(ZIP_STORAGE_DIR, platform)
-        if os.path.exists(platform_dir):
-            try:
-                for entry_name in os.listdir(platform_dir):
-                    if entry_name in parties:
-                        continue
-                    entry_path = os.path.join(platform_dir, entry_name)
-                    if os.path.isdir(entry_path):
-                        try:
-                            dir_age = now_ts - os.path.getmtime(entry_path)
-                        except Exception:
-                            dir_age = 0
-                        if not _dir_has_any_files(entry_path) and dir_age >= empty_grace_seconds:
-                            parties_to_delete.add(entry_name)
+                    for entry_name in os.listdir(platform_dir):
+                        if entry_name in parties:
                             continue
-                        plat_exp_ts = _parse_iso_to_ts(p_data.get('expires_at'))
-                        plat_up_ts = _parse_iso_to_ts(p_data.get('last_uploaded_at'))
-                        if plat_exp_ts is not None and now_ts < plat_exp_ts:
-                            continue
-                        if plat_up_ts is not None and (now_ts - plat_up_ts) < expiry_seconds:
-                            continue
-                        if dir_age >= expiry_seconds:
-                            parties_to_delete.add(entry_name)
-            except Exception:
-                pass
-
-        # Perform deletion of truly expired / empty parties
-        for pcode in parties_to_delete:
-            party_dir = os.path.join(ZIP_STORAGE_DIR, platform, pcode)
-            if os.path.exists(party_dir):
-                try:
-                    for root, _, files in os.walk(party_dir):
-                        for f in files:
-                            freed_bytes += os.path.getsize(os.path.join(root, f))
-                except Exception:
-                    pass
-                safe_rmtree(party_dir)
-
-            if pcode in parties:
-                parties.pop(pcode, None)
-                modified = True
-
-            removed_parties.append(f"{platform}:{pcode}")
-
-    if modified:
-        save_registry(registry, sync_to_drive=True)
-
-    # Trigger Google Drive permanent cleanup in the background
-    parties_to_purge = list(removed_parties)
-    def _bg_drive_cleanup():
-        for item in parties_to_purge:
-            try:
-                plat_name, p_code = item.split(':', 1)
-                sync_delete_party_on_drive(plat_name, p_code)
-            except Exception:
-                pass
-        trigger_drive_zip_cleanup()
-
-    try:
-        t_clean = threading.Thread(target=_bg_drive_cleanup, daemon=True)
-        t_clean.start()
-    except Exception:
-        pass
-
-    # 2. Clean temporary exported bundles (*_bundle.zip) in ZIP_STORAGE_DIR older than 15 minutes
-    try:
-        if os.path.exists(ZIP_STORAGE_DIR):
-            for fname in os.listdir(ZIP_STORAGE_DIR):
-                if fname.endswith('.zip'):
-                    fpath = os.path.join(ZIP_STORAGE_DIR, fname)
-                    if os.path.isfile(fpath):
-                        if (now_ts - os.path.getmtime(fpath)) > 900:  # 15 minutes
+                        entry_path = os.path.join(platform_dir, entry_name)
+                        if os.path.isdir(entry_path):
                             try:
-                                freed_bytes += os.path.getsize(fpath)
-                                os.remove(fpath)
+                                dir_age = now_ts - os.path.getmtime(entry_path)
                             except Exception:
-                                pass
-    except Exception as e:
-        print(f"Error cleaning temp zip bundles: {e}")
+                                dir_age = 0
+                            if not _dir_has_any_files(entry_path) and dir_age >= empty_grace_seconds:
+                                parties_to_delete.add(entry_name)
+                                continue
+                            plat_exp_ts = _parse_iso_to_ts(p_data.get('expires_at'))
+                            plat_up_ts = _parse_iso_to_ts(p_data.get('last_uploaded_at'))
+                            if plat_exp_ts is not None and now_ts < plat_exp_ts:
+                                continue
+                            if plat_up_ts is not None and (now_ts - plat_up_ts) < expiry_seconds:
+                                continue
+                            if dir_age >= expiry_seconds:
+                                parties_to_delete.add(entry_name)
+                except Exception:
+                    pass
 
-    # 3. Clean old backup archives in backups/ older than expiry_seconds (keeps 512MB disk safe)
-    try:
-        backup_dir = os.path.join(os.path.dirname(ZIP_STORAGE_DIR), 'backups')
-        if os.path.exists(backup_dir):
-            for fname in os.listdir(backup_dir):
-                if fname.startswith('zip_storage_backup_') and fname.endswith('.zip'):
-                    fpath = os.path.join(backup_dir, fname)
-                    if os.path.isfile(fpath):
-                        if (now_ts - os.path.getmtime(fpath)) > expiry_seconds:
-                            try:
-                                freed_bytes += os.path.getsize(fpath)
-                                os.remove(fpath)
-                            except Exception:
-                                pass
-    except Exception as e:
-        print(f"Error cleaning old backup files: {e}")
+            # Perform deletion of truly expired / empty parties
+            for pcode in parties_to_delete:
+                party_dir = os.path.join(ZIP_STORAGE_DIR, platform, pcode)
+                if os.path.exists(party_dir):
+                    try:
+                        for root, _, files in os.walk(party_dir):
+                            for f in files:
+                                freed_bytes += os.path.getsize(os.path.join(root, f))
+                    except Exception:
+                        pass
+                    safe_rmtree(party_dir)
 
-    return {
-        'success': True,
-        'expiry_hours': expiry_hours,
-        'removed_count': len(removed_parties),
-        'removed_parties': removed_parties,
-        'freed_bytes': freed_bytes
-    }
+                if pcode in parties:
+                    parties.pop(pcode, None)
+                    modified = True
+
+                removed_parties.append(f"{platform}:{pcode}")
+
+        # Delete expired party files from Backblaze B2 BEFORE updating remote registry.json
+        # so interrupted runs don't orphan files in B2.
+        if removed_parties and _b2_enabled():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+                futs = []
+                for item in removed_parties:
+                    try:
+                        plat_name, p_code = item.split(':', 1)
+                        futs.append(executor.submit(sync_delete_party_on_drive, plat_name, p_code))
+                    except Exception:
+                        pass
+                for fut in concurrent.futures.as_completed(futs):
+                    try:
+                        fut.result()
+                    except Exception:
+                        pass
+
+        if modified:
+            save_registry(registry, sync_to_drive=True)
+
+        # Periodically (or on force) scan B2 for orphaned files older than expiry_seconds
+        if _b2_enabled() and (force or (now_ts - _last_b2_orphan_scan_timestamp >= 1800)):
+            _last_b2_orphan_scan_timestamp = now_ts
+            b2_orphans = _clean_orphaned_b2_zip_objects(registry, expiry_seconds, now_ts)
+            for item in b2_orphans:
+                if item not in removed_parties:
+                    removed_parties.append(item)
+
+        # 2. Clean temporary exported bundles (*_bundle.zip) in ZIP_STORAGE_DIR older than 15 minutes
+        try:
+            if os.path.exists(ZIP_STORAGE_DIR):
+                for fname in os.listdir(ZIP_STORAGE_DIR):
+                    if fname.endswith('.zip'):
+                        fpath = os.path.join(ZIP_STORAGE_DIR, fname)
+                        if os.path.isfile(fpath):
+                            if (now_ts - os.path.getmtime(fpath)) > 900:  # 15 minutes
+                                try:
+                                    freed_bytes += os.path.getsize(fpath)
+                                    os.remove(fpath)
+                                except Exception:
+                                    pass
+        except Exception as e:
+            print(f"Error cleaning temp zip bundles: {e}")
+
+        # 3. Clean old backup archives in backups/ older than expiry_seconds (keeps 512MB disk safe)
+        try:
+            backup_dir = os.path.join(os.path.dirname(ZIP_STORAGE_DIR), 'backups')
+            if os.path.exists(backup_dir):
+                for fname in os.listdir(backup_dir):
+                    if fname.startswith('zip_storage_backup_') and fname.endswith('.zip'):
+                        fpath = os.path.join(backup_dir, fname)
+                        if os.path.isfile(fpath):
+                            if (now_ts - os.path.getmtime(fpath)) > expiry_seconds:
+                                try:
+                                    freed_bytes += os.path.getsize(fpath)
+                                    os.remove(fpath)
+                                except Exception:
+                                    pass
+        except Exception as e:
+            print(f"Error cleaning old backup files: {e}")
+
+        return {
+            'success': True,
+            'expiry_hours': expiry_hours,
+            'removed_count': len(removed_parties),
+            'removed_parties': removed_parties,
+            'freed_bytes': freed_bytes
+        }
+    finally:
+        _cleanup_lock.release()
 
