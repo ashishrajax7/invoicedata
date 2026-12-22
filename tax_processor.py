@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 try:
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
+    from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
     GDRIVE_LIBS_AVAILABLE = True
 except ImportError:
     GDRIVE_LIBS_AVAILABLE = False
@@ -310,6 +310,116 @@ def delete_all_in_gas(gas_url, platform, month, include_old, root_folder_id, rep
     except Exception as e:
         return {'success': False, 'error': str(e)}
 
+
+def is_invalid_drive_html(content, content_type=''):
+    """
+    Returns True if downloaded bytes are a Google Sign-In / Drive interstitial /
+    error HTML page rather than a real CSV/Excel tax report (preserving valid
+    HTML-table .xls exports).
+    """
+    if not content:
+        return True
+    head = content[:8192].lstrip().lower()
+    if not head.startswith((b'<!doctype html', b'<html')):
+        return False
+
+    auth_markers = (
+        b'accounts.google.com',
+        b'servicelogin',
+        b'sign in - google accounts',
+        b'drive-viewer',
+        b'download_warning',
+        b'uc-download-link',
+        b'google drive - quota exceeded',
+        b'google drive - virus scan warning',
+    )
+    if any(marker in head for marker in auth_markers):
+        return True
+
+    if 'text/html' in (content_type or '').lower() and b'<table' not in head:
+        return True
+
+    return False
+
+
+def is_invalid_drive_html_file(file_path):
+    """Checks whether an on-disk file is an accidentally cached Drive HTML page."""
+    try:
+        with open(file_path, 'rb') as f:
+            head = f.read(8192)
+        return is_invalid_drive_html(head, content_type='text/html')
+    except Exception:
+        return False
+
+
+def cache_tax_file_bytes(target_path, content):
+    """Best-effort atomic write to cache a downloaded Drive file onto local disk."""
+    if not target_path or not content:
+        return False
+    try:
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        tmp_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
+        with open(tmp_path, 'wb') as f:
+            f.write(content)
+        os.replace(tmp_path, target_path)
+        return True
+    except Exception as e:
+        print(f"Warning: could not cache tax file {target_path}: {e}")
+        return False
+
+
+def fetch_tax_file_from_drive(drive_file_id, timeout=45, session=None):
+    """
+    Downloads a tax report file's raw bytes from Google Drive safely:
+      1. Google Drive Service Account API (if configured)
+      2. Google Apps Script Web App (`zip_download_file` action)
+      3. Direct Drive URL fallback ONLY if response is not a Google Sign-In/error HTML page.
+    """
+    if not drive_file_id:
+        return None
+
+    # 1. Service Account Drive API
+    if gdrive.is_connected and gdrive.service:
+        raw = gdrive.download_file_bytes(drive_file_id)
+        if raw and not is_invalid_drive_html(raw):
+            return raw
+
+    # 2. Google Apps Script Web App (authorized as Drive owner, avoids Sign-In HTML)
+    cfg = load_tax_config()
+    gas_url = (cfg.get('gas_url') or '').strip()
+    if gas_url:
+        try:
+            http = session or requests
+            res = http.post(
+                gas_url,
+                json={'action': 'zip_download_file', 'file_id': drive_file_id},
+                timeout=timeout
+            )
+            if res.status_code == 200:
+                data = res.json()
+                b64_content = data.get('content') if isinstance(data, dict) else None
+                if data and data.get('success') and b64_content:
+                    raw = base64.b64decode(b64_content)
+                    if raw and not is_invalid_drive_html(raw):
+                        return raw
+        except Exception as e:
+            print(f"Error downloading Drive file {drive_file_id} via GAS: {e}")
+
+    # 3. Direct Drive fallback (works only for publicly shared files; rejects HTML auth pages)
+    try:
+        http = session or requests
+        d_url = f"https://drive.google.com/uc?export=download&id={drive_file_id}"
+        r = http.get(d_url, timeout=min(timeout, 25))
+        if r.status_code == 200 and r.content:
+            ct = r.headers.get('Content-Type', '')
+            if not is_invalid_drive_html(r.content, content_type=ct):
+                return r.content
+            print(f"Rejected Google Sign-In/interstitial HTML for Drive file {drive_file_id}")
+    except Exception as e:
+        print(f"Error downloading Drive file {drive_file_id} directly: {e}")
+
+    return None
+
 TAX_SYNC_STATE_PATH = os.path.join(TAX_STORAGE_DIR, 'tax_sync_state.json')
 _bg_sync_thread = None
 _bg_sync_lock = threading.Lock()
@@ -549,6 +659,21 @@ class GoogleDriveManager:
         except Exception as e:
             print(f"Error deleting folder in Drive ({folder_name}): {e}")
             return False
+
+    def download_file_bytes(self, file_id):
+        if not self.service or not file_id:
+            return None
+        try:
+            request_dl = self.service.files().get_media(fileId=file_id)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request_dl)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return buf.getvalue()
+        except Exception as e:
+            print(f"Error downloading file from Drive API ({file_id}): {e}")
+            return None
 
 # Global Drive Manager instance
 gdrive = GoogleDriveManager()
@@ -2022,11 +2147,17 @@ def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
         os.makedirs(out_dir, exist_ok=True)
 
     with zipfile.ZipFile(output_zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-        # 1. Add any local files
+        # 1. Add any valid local files (purge any accidentally cached Drive HTML pages)
         if os.path.exists(month_dir):
             for fname in os.listdir(month_dir):
                 fpath = os.path.join(month_dir, fname)
                 if os.path.isfile(fpath) and not fname.startswith('.'):
+                    if is_invalid_drive_html_file(fpath):
+                        try:
+                            os.remove(fpath)
+                        except Exception:
+                            pass
+                        continue
                     zf.write(fpath, arcname=fname)
                     added_names.add(fname)
                     files_added += 1
@@ -2044,25 +2175,19 @@ def export_month_as_zip(platform, month, output_zip_path, report_type='SALE'):
                         added_names.add(fname)
                         drive_downloads.append((fname, d_id))
 
-        # 3. Download missing files from Google Drive in parallel to avoid worker timeouts
+        # 3. Download missing files from Google Drive via GAS/Drive API in parallel
         if drive_downloads:
-            session = requests.Session()
             def _fetch_drive_file(item):
                 fname, d_id = item
-                d_url = f"https://drive.google.com/uc?export=download&id={d_id}"
-                try:
-                    r = session.get(d_url, timeout=15)
-                    if r.status_code == 200 and len(r.content) > 0:
-                        return fname, r.content
-                except Exception as ex:
-                    print(f"Error fetching file from Drive for zip ({fname}): {ex}")
-                return fname, None
+                content = fetch_tax_file_from_drive(d_id, timeout=45)
+                return fname, content
 
-            workers = min(10, len(drive_downloads))
+            workers = min(5, len(drive_downloads))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 for fname, content in pool.map(_fetch_drive_file, drive_downloads):
                     if content is not None:
                         zf.writestr(fname, content)
+                        cache_tax_file_bytes(os.path.join(month_dir, fname), content)
                         files_added += 1
 
     return files_added > 0
@@ -2444,6 +2569,12 @@ def start_bg_tax_zip(platform, month, report_type='SALE'):
             for fname in os.listdir(month_dir):
                 fpath = os.path.join(month_dir, fname)
                 if os.path.isfile(fpath) and not fname.startswith('.'):
+                    if is_invalid_drive_html_file(fpath):
+                        try:
+                            os.remove(fpath)
+                        except Exception:
+                            pass
+                        continue
                     arcname = f"{plat}/{fname}" if raw_plat == 'ALL' else fname
                     seen_keys.add((plat, fname))
                     local_items.append((arcname, fpath, fname))
@@ -2459,7 +2590,7 @@ def start_bg_tax_zip(platform, month, report_type='SALE'):
                     if d_id:
                         seen_keys.add((plat, fname))
                         arcname = f"{plat}/{fname}" if raw_plat == 'ALL' else fname
-                        drive_items.append((arcname, d_id, fname))
+                        drive_items.append((arcname, d_id, fname, os.path.join(month_dir, fname)))
 
     total = len(local_items) + len(drive_items)
     if total == 0:
@@ -2507,21 +2638,14 @@ def start_bg_tax_zip(platform, month, report_type='SALE'):
                             job['percent'] = int((job['completed'] / total) * 100)
 
                 if drive_items:
-                    session = requests.Session()
                     def _fetch_one(item):
-                        arcname, d_id, fname = item
-                        d_url = f"https://drive.google.com/uc?export=download&id={d_id}"
-                        try:
-                            r = session.get(d_url, timeout=20)
-                            if r.status_code == 200 and len(r.content) > 0:
-                                return arcname, fname, r.content
-                        except Exception as ex:
-                            print(f"BG ZIP Drive fetch error ({fname}): {ex}")
-                        return arcname, fname, None
+                        arcname, d_id, fname, cache_path = item
+                        content = fetch_tax_file_from_drive(d_id, timeout=45)
+                        return arcname, fname, cache_path, content
 
-                    workers = min(10, len(drive_items))
+                    workers = min(5, len(drive_items))
                     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                        for arcname, fname, content in pool.map(_fetch_one, drive_items):
+                        for arcname, fname, cache_path, content in pool.map(_fetch_one, drive_items):
                             with _bg_zip_lock:
                                 job = _bg_zip_jobs.get(job_id)
                                 if not job or job['status'] == 'cancelled':
@@ -2529,6 +2653,7 @@ def start_bg_tax_zip(platform, month, report_type='SALE'):
                                 job['current_file'] = fname
                             if content is not None:
                                 zf.writestr(arcname, content)
+                                cache_tax_file_bytes(cache_path, content)
                                 files_added += 1
                             with _bg_zip_lock:
                                 job = _bg_zip_jobs.get(job_id)

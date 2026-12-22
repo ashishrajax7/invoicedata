@@ -1,4 +1,5 @@
 import os
+import io
 import glob
 import shutil
 import time
@@ -829,9 +830,14 @@ def _serve_tax_file(report_type, platform, month, filename):
         sync_key = tax_processor.get_file_sync_key(p, m, safe_file, is_old=False, report_type=rt)
 
     if os.path.exists(target_path):
-        return send_file(target_path, as_attachment=True, download_name=safe_file)
+        if not tax_processor.is_invalid_drive_html_file(target_path):
+            return send_file(target_path, as_attachment=True, download_name=safe_file)
+        try:
+            os.remove(target_path)
+        except Exception:
+            pass
 
-    # Fallback to Google Drive if physical file is missing (e.g. Render ephemeral disk)
+    # Fallback to Google Drive via authorized GAS / Drive API (never redirect to unauthenticated HTML sign-in)
     manifest = tax_processor.load_sync_manifest()
     info = manifest.get(sync_key)
     if not info:
@@ -840,7 +846,12 @@ def _serve_tax_file(report_type, platform, month, filename):
                 info = v
                 break
     if info and info.get('drive_file_id'):
-        return redirect(f"https://drive.google.com/uc?export=download&id={info['drive_file_id']}")
+        content = tax_processor.fetch_tax_file_from_drive(info['drive_file_id'], timeout=45)
+        if content:
+            tax_processor.cache_tax_file_bytes(target_path, content)
+            mimetype = 'text/csv' if safe_file.lower().endswith('.csv') else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            return send_file(io.BytesIO(content), mimetype=mimetype, as_attachment=True, download_name=safe_file)
+        return jsonify({'error': 'Failed to download file from Google Drive'}), 502
 
     return jsonify({'error': 'File not found'}), 404
 
